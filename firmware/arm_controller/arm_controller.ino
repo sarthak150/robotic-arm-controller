@@ -39,6 +39,8 @@
     CA m      copy spin power + speeds of m to all motors
     T m d     test spin 1 s (d = 1 or -1)
     N m d     nudge (drift fix)
+    WS ssid<TAB>pass   save home Wi-Fi     W apIP homeIP ssid      Wi-Fi addresses
+    WI        send Wi-Fi addresses
   Wi-Fi: GET /cmd?c=<line> returns the reply lines.
 */
 
@@ -56,7 +58,7 @@
 
 // ======================= MY SETTINGS =======================
 #define BLE_NAME   "RobotArm"   // the website looks for names starting with "RobotArm"
-const char* HOME_SSID = "YOUR_WIFI_NAME";      // your 2.4 GHz Wi-Fi (leave as is to skip)
+const char* HOME_SSID = "YOUR_WIFI_NAME";      // your 2.4 GHz Wi-Fi (or set it from the website)
 const char* HOME_PASS = "YOUR_WIFI_PASSWORD";
 const char* AP_SSID   = "RobotArm";            // ESP32's own hotspot (always on)
 const char* AP_PASS   = "12345678";            // 8+ characters
@@ -103,6 +105,7 @@ bool serialActive = false;      // becomes true when the website talks over USB
 bool capturing = false;         // true while answering a Wi-Fi request
 String httpBuf, serialBuf;
 bool staReported = false;
+String wifiSsid, wifiPass;      // home Wi-Fi (from the website, or MY SETTINGS)
 
 // ---------------- storage ----------------
 void loadSettings() {
@@ -232,15 +235,26 @@ class RxCB : public BLECharacteristicCallbacks {
       char ch = v[i];
       if (ch == '\n' || ch == '\r') {
         if (buf.length()) {
-          char line[64];
+          char line[128];
           buf.toCharArray(line, sizeof(line));
           xQueueSend(cmdQueue, line, 0);
           buf = "";
         }
-      } else if (buf.length() < 60) buf += ch;
+      } else if (buf.length() < 120) buf += ch;
     }
   }
 };
+
+void startHomeWifi() {
+  if (wifiSsid.length() == 0) return;
+  WiFi.disconnect();
+  WiFi.begin(wifiSsid.c_str(), wifiPass.c_str());
+  staReported = false;
+}
+void sendWifi() {
+  String home = WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString() : String("-");
+  sendLine("W " + WiFi.softAPIP().toString() + " " + home + " " + (wifiSsid.length() ? wifiSsid : String("-")));
+}
 
 int clampArm(int a)   { return constrain(a, -1, NUM_ARMS - 1); }
 int clampMotor(int m) { return constrain(m, 0, 15); }
@@ -278,6 +292,19 @@ void handleCommand(const char* line) {
     sendState(); sendTargets(); sendPresets();
   } else if (cmd == "E") {
     sendState();
+  } else if (cmd == "WI") {
+    sendWifi();
+  } else if (cmd == "WS") {
+    const char* p = line + 2;
+    while (*p == ' ') p++;
+    String rest = p;
+    int tab = rest.indexOf('\t');
+    wifiSsid = tab >= 0 ? rest.substring(0, tab) : rest;
+    wifiPass = tab >= 0 ? rest.substring(tab + 1) : String("");
+    prefs.putString("ssid", wifiSsid);
+    prefs.putString("pass", wifiPass);
+    startHomeWifi();
+    sendLine("I Wi-Fi saved. Connecting to " + wifiSsid + " ...");
   } else if (cmd == "C" && sscanf(line, "C %d", &a) == 1) {
     sendCal(clampMotor(a));
   } else if ((cmd == "CS" || cmd == "CO" || cmd == "CF" || cmd == "CB") &&
@@ -313,7 +340,7 @@ void setup() {
   delay(10);
   for (int m = 0; m < 16; m++) { est[m] = target[m] = 0; active[m] = false; writeStop(m); }
 
-  cmdQueue = xQueueCreate(16, 64);
+  cmdQueue = xQueueCreate(16, 128);
 
   BLEDevice::init(BLE_NAME);
   BLEDevice::setMTU(185);
@@ -343,7 +370,10 @@ void setup() {
   WiFi.setHostname(HOSTNAME);
   WiFi.mode(WIFI_AP_STA);
   WiFi.softAP(AP_SSID, AP_PASS);
-  if (strcmp(HOME_SSID, "YOUR_WIFI_NAME") != 0 && strlen(HOME_SSID) > 0) WiFi.begin(HOME_SSID, HOME_PASS);
+  wifiSsid = prefs.getString("ssid", "");
+  wifiPass = prefs.getString("pass", "");
+  if (wifiSsid.length() == 0 && strcmp(HOME_SSID, "YOUR_WIFI_NAME") != 0) { wifiSsid = HOME_SSID; wifiPass = HOME_PASS; }
+  startHomeWifi();
   MDNS.begin(HOSTNAME);
   MDNS.addService("http", "tcp", 80);
   server.on("/", []() { server.send_P(200, "text/html; charset=utf-8", PAGE_HTML); });
@@ -361,14 +391,14 @@ void setup() {
 }
 
 void loop() {
-  char line[64];
+  char line[128];
   while (xQueueReceive(cmdQueue, line, 0) == pdTRUE) handleCommand(line);   // Bluetooth
 
   while (Serial.available()) {                                             // USB cable
     char ch = Serial.read();
     if (ch == '\n' || ch == '\r') {
       if (serialBuf.length()) { serialActive = true; handleCommand(serialBuf.c_str()); serialBuf = ""; }
-    } else if (serialBuf.length() < 60) serialBuf += ch;
+    } else if (serialBuf.length() < 120) serialBuf += ch;
   }
 
   server.handleClient();                                                   // Wi-Fi
@@ -378,6 +408,7 @@ void loop() {
     staReported = true;
     Serial.printf("# Home Wi-Fi connected: open http://%s  or  http://%s.local\n",
                   WiFi.localIP().toString().c_str(), HOSTNAME);
+    sendWifi();
   }
   if ((bleConnected || serialActive) && millis() - lastStateMs > 400) {
     lastStateMs = millis();

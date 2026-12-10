@@ -1,0 +1,89 @@
+# Compiles the ESP32 code and publishes the website + one-click installer to GitHub Pages
+# (gh-pages branch). Runs on every push to main.
+name: Build ESP32 code and publish website
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: arduino/setup-arduino-cli@v2
+
+      - name: Install ESP32 board package and servo library
+        run: |
+          arduino-cli config init
+          arduino-cli config add board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core update-index
+          arduino-cli core install esp32:esp32
+          arduino-cli lib install "Adafruit PWM Servo Driver Library"
+
+      - name: Check page.h matches index.html
+        run: |
+          python3 tools/make_page_h.py
+          git diff --exit-code firmware/arm_controller/page.h || (echo "::warning::page.h was out of date; using the regenerated copy")
+
+      - name: Compile (ESP32 Dev Module, Huge APP)
+        run: arduino-cli compile --fqbn esp32:esp32:esp32:PartitionScheme=huge_app --output-dir build firmware/arm_controller
+
+      - name: Make one flashable file
+        run: |
+          ls -la build
+          if [ -f build/arm_controller.ino.merged.bin ]; then
+            cp build/arm_controller.ino.merged.bin firmware.bin
+          else
+            pip install esptool
+            BOOT_APP0=$(find ~/.arduino15/packages/esp32/hardware/esp32 -name boot_app0.bin | head -1)
+            python3 -m esptool --chip esp32 merge_bin -o firmware.bin \
+              0x1000 build/arm_controller.ino.bootloader.bin \
+              0x8000 build/arm_controller.ino.partitions.bin \
+              0xe000 "$BOOT_APP0" \
+              0x10000 build/arm_controller.ino.bin
+          fi
+          ls -la firmware.bin
+
+      - name: Assemble website
+        run: |
+          mkdir -p site/install
+          rsync -a --exclude .git --exclude .github --exclude build --exclude site --exclude firmware.bin ./ site/
+          cp firmware.bin site/install/firmware.bin
+          VERSION="$(date -u +%Y.%m.%d)-${GITHUB_SHA::7}"
+          cat > site/install/manifest.json <<EOF
+          {
+            "name": "Robotic Arm Controller",
+            "version": "$VERSION",
+            "new_install_prompt_erase": true,
+            "builds": [
+              { "chipFamily": "ESP32", "parts": [ { "path": "firmware.bin", "offset": 0 } ] }
+            ]
+          }
+          EOF
+          touch site/.nojekyll
+
+      - name: Publish to gh-pages
+        run: |
+          cd site
+          git init -q -b gh-pages
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Website + ESP32 installer for ${GITHUB_SHA::7}"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" gh-pages
+
+      - name: Keep the compiled file as a download
+        uses: actions/upload-artifact@v4
+        with:
+          name: firmware
+          path: firmware.bin

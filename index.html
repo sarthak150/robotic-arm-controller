@@ -54,6 +54,7 @@ summary{font-weight:600;font-size:16px;cursor:pointer}
 input[type=text]{flex:1;min-width:0;padding:7px;font-size:16px;border:1px solid #ccc;border-radius:8px}
 footer{color:var(--mute);font-size:12px;text-align:center;margin-top:16px}
 </style>
+<script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
 </head>
 <body>
 <div class="wrap">
@@ -74,6 +75,14 @@ footer{color:var(--mute);font-size:12px;text-align:center;margin-top:16px}
     </div>
     <div class="hint" id="hint">Bluetooth: Chrome on Android or a computer. USB: Chrome or Edge on a computer. Wi&#8209;Fi: any browser on the same Wi&#8209;Fi.</div>
     <div id="wifiBox" style="display:none">
+      <div id="wifiSetup" style="display:none">
+        <div class="title" style="margin-top:12px">Put the ESP32 on your Wi&#8209;Fi</div>
+        <div class="row"><label>Wi&#8209;Fi name</label><input type="text" id="ssid" autocapitalize="off" autocorrect="off" spellcheck="false"></div>
+        <div class="row"><label>Password</label><input type="password" id="wpass" autocomplete="off"></div>
+        <button class="main" id="wifiSave">Save Wi&#8209;Fi on ESP32</button>
+        <div class="hint">2.4&nbsp;GHz Wi&#8209;Fi only. Sent to the ESP32 over this connection and saved there.</div>
+      </div>
+      <div class="hint" id="wifiAddrs"></div>
       <div class="row"><label>ESP32 address<small>from Serial Monitor</small></label>
         <input type="text" id="wifiAddr" value="robotarm.local" autocapitalize="off" autocorrect="off" spellcheck="false"></div>
       <button class="main" id="wifiOpen">Open Wi&#8209;Fi controller</button>
@@ -149,6 +158,17 @@ footer{color:var(--mute);font-size:12px;text-align:center;margin-top:16px}
     <div class="seg"><button id="nm">Nudge &minus;</button><button id="np">Nudge +</button></div>
   </details></div>
 
+  <div class="card" id="installCard">
+    <div class="title">Install or update the ESP32 code</div>
+    <div class="sub">No Arduino IDE needed. Plug the ESP32 into this computer by USB, use Chrome or Edge on a computer, and tap Install. Disconnect "USB cable" above first.</div>
+    <esp-web-install-button manifest="install/manifest.json">
+      <button slot="activate" class="main">Install ESP32 code</button>
+      <span slot="unsupported" class="hint">Installing needs Chrome or Edge on a Windows, Mac or Linux computer.</span>
+      <span slot="not-allowed" class="hint">Open this page over https (the GitHub website) to install.</span>
+    </esp-web-install-button>
+    <div class="hint">If it asks "Erase device?", tick it only for a first install: erasing also clears saved calibration, positions and Wi&#8209;Fi. If the ESP32 is not found, hold its <b>BOOT</b> button while tapping Install.</div>
+  </div>
+
   <footer>ESP32 + PCA9685 · 8 arms · 16 motors · Bluetooth / USB / Wi&#8209;Fi</footer>
 </div>
 
@@ -203,10 +223,13 @@ async function onLinked(l) {
   setConn('on', 'Connected by ' + l.label);
   msg('Connected - ready', true);
   await cmd('Q');
+  await cmd('WI');
+  $('wifiSetup').style.display = l.type === 'wifi' ? 'none' : 'block';
   if ($('calbox').open) loadCal();
 }
 function onUnlinked(text) {
   link = null;
+  $('wifiSetup').style.display = 'none';
   setConn('off', 'Not connected');
   msg(text || 'Disconnected.', false);
 }
@@ -322,6 +345,14 @@ $('wifiOpen').onclick = () => {
   try { localStorage.setItem('armAddr', addr); } catch (e) {}
   location.href = 'http://' + addr + '/';           // the ESP32 page connects by itself
 };
+$('wifiSave').onclick = async () => {
+  const ssid = $('ssid').value.trim(), pass = $('wpass').value;
+  if (!ssid) { msg('Type the Wi-Fi name first.', false); return; }
+  if (/[\t\n]/.test(ssid + pass)) { msg('Wi-Fi name or password has an unsupported character.', false); return; }
+  await cmd('WS ' + ssid + '\t' + pass);
+  $('wpass').value = '';
+  setTimeout(() => cmd('WI'), 8000);                // ask for the new address once it has joined
+};
 let wifiTimer = null;
 async function wifiStart() {
   if (link && link.type === 'wifi') return;
@@ -353,11 +384,21 @@ $('bleBtn').onclick = bleConnect;
 $('usbBtn').onclick = usbConnect;
 $('wifiBtn').onclick = wifiConnect;
 
+function showWifi(rest) {
+  const w = rest.split(/\s+/), ap = w[0], home = w[1], ssid = w.slice(2).join(' ');
+  let h = 'ESP32 Wi&#8209;Fi addresses: hotspot <b>RobotArm</b> &rarr; <b>' + ap + '</b>';
+  h += home && home !== '-' ? ' &middot; your Wi&#8209;Fi (' + ssid + ') &rarr; <b>' + home + '</b>' :
+       (ssid && ssid !== '-' ? ' &middot; your Wi&#8209;Fi (' + ssid + '): not connected yet' : '');
+  $('wifiAddrs').innerHTML = h;
+  if (home && home !== '-') $('wifiAddr').value = home;
+  if (ssid && ssid !== '-' && !$('ssid').value) $('ssid').value = ssid;
+}
 function pairs(nums) { const out = []; for (let i = 0; i + 1 < nums.length; i += 2) out.push([nums[i], nums[i + 1]]); return out; }
 function handleLine(line) {
   const kind = line[0], rest = line.slice(1).trim();
   if (kind === 'I') { msg(rest, true); return; }
   if (kind === '#') return;
+  if (kind === 'W') return showWifi(rest);
   const n = rest.split(/\s+/).map(Number);
   if (n.some(isNaN)) return;
   if (kind === 'E' && n.length >= 18) {
@@ -481,6 +522,7 @@ function clampInt(v, lo, hi) { return Math.max(lo, Math.min(hi, Math.round(Numbe
 
 render();
 if (onEsp32Page) {
+  $('installCard').style.display = 'none';
   $('hint').textContent = 'You opened the page from the ESP32, so it connects over Wi-Fi by itself. Bluetooth and USB work from the GitHub website (https).';
   wifiStart();
 }

@@ -34,19 +34,34 @@ or you can pick one arm.
 
 ## Setup
 
-1. In Arduino IDE install the **ESP32 board package** (Espressif) and the
-   **Adafruit PWM Servo Driver Library**.
+### Easiest: install from the website (no Arduino IDE)
+
+1. Plug the ESP32 into a computer by USB.
+2. Open the website in **Chrome** or **Edge** on that computer.
+3. Scroll to **Install or update the ESP32 code**, tap **Install ESP32 code**, pick the ESP32's port.
+   Tick "Erase" only on the first install. If it is not found, hold the ESP32's **BOOT** button while installing.
+4. Tap **USB cable** (or Bluetooth) to connect, then tap **Wi‑Fi** and enter your Wi‑Fi name and password
+   to put the ESP32 on your Wi‑Fi. Its address is shown there.
+
+The installer file is built automatically by GitHub Actions from `firmware/arm_controller/` on every push.
+
+### Or with Arduino IDE
+
+1. Install the **ESP32 board package** (Espressif) and the **Adafruit PWM Servo Driver Library**.
 2. Download the folder `firmware/arm_controller/` (both `arm_controller.ino` and `page.h`)
-   and open `arm_controller.ino`. For Wi‑Fi, put your Wi‑Fi name and password under **MY SETTINGS**.
-   Select **ESP32 Dev Module** and **Tools → Partition Scheme → Huge APP (3MB No OTA)**. Upload.
-3. Connect by Bluetooth, USB cable or Wi‑Fi (see above).
-4. Open **Calibrate motors** and, for each motor:
+   and open `arm_controller.ino`.
+3. Select **ESP32 Dev Module** and **Tools → Partition Scheme → Huge APP (3MB No OTA)**. Upload.
+
+### Then
+
+1. Connect by Bluetooth, USB cable or Wi‑Fi.
+2. Open **Calibrate motors** and, for each motor:
    - tap **− 5 / + 5** until the motor is completely still (stop pulse)
    - tap **Spin forward 1 s**, type how many degrees it turned; same for **Spin back 1 s**
    - tap **Save calibration**. Tip: calibrate one motor, tick "use for all 16",
      then fix only the stop pulse of the others.
-5. Tap **STOP**, stand every arm straight up by hand, tap **Set zero**.
-6. Set angles, save positions, play the loop.
+3. Tap **STOP**, stand every arm straight up by hand, tap **Set zero**.
+4. Set angles, save positions, play the loop.
 
 ## About 360 servos
 

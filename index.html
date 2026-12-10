@@ -45,7 +45,13 @@ button:disabled{opacity:.45}
 .chk{display:flex;gap:8px;align-items:center;font-size:14px;margin:8px 0}
 summary{font-weight:600;font-size:16px;cursor:pointer}
 .val{min-width:60px;text-align:center;font-weight:600;font-size:16px}
-.warn{background:#fff4e5;color:#7a4b00;border-radius:12px;padding:12px;font-size:14px;margin-bottom:12px;display:none}
+.warn{background:#fff4e5;color:#7a4b00;border-radius:10px;padding:10px 12px;font-size:14px;margin-top:10px;display:none}
+.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.cbtn{display:flex;flex-direction:column;align-items:center;gap:4px;padding:12px 6px;font-weight:600;font-size:14px;background:#eef3fd;color:var(--ink)}
+.cbtn .ic{font-size:22px}
+.cbtn.act{background:var(--ac);color:#fff}
+.hint{color:var(--mute);font-size:12.5px;margin-top:8px;line-height:1.4}
+input[type=text]{flex:1;min-width:0;padding:7px;font-size:16px;border:1px solid #ccc;border-radius:8px}
 footer{color:var(--mute);font-size:12px;text-align:center;margin-top:16px}
 </style>
 </head>
@@ -56,10 +62,25 @@ footer{color:var(--mute);font-size:12px;text-align:center;margin-top:16px}
       <h1>Robotic Arm Controller</h1>
       <span class="pill"><span class="dot" id="dot"></span><span id="conn">Not connected</span></span>
     </div>
-    <button class="connect" id="connectBtn">Connect</button>
+    <button class="connect on" id="disconnectBtn" style="display:none">Disconnect</button>
   </header>
 
-  <div class="warn" id="noBle">This browser has no Bluetooth support. Open this page in <b>Chrome</b> or <b>Edge</b> on Android, Windows, Mac or Linux. On iPhone, use the free <b>Bluefy</b> app.</div>
+  <div class="card" id="connCard">
+    <div class="title">Connect with</div>
+    <div class="grid3">
+      <button class="cbtn" id="bleBtn"><span class="ic">&#x1F4F6;</span>Bluetooth</button>
+      <button class="cbtn" id="usbBtn"><span class="ic">&#x1F50C;</span>USB cable</button>
+      <button class="cbtn" id="wifiBtn"><span class="ic">&#x1F4E1;</span>Wi&#8209;Fi</button>
+    </div>
+    <div class="hint" id="hint">Bluetooth: Chrome on Android or a computer. USB: Chrome or Edge on a computer. Wi&#8209;Fi: any browser on the same Wi&#8209;Fi.</div>
+    <div id="wifiBox" style="display:none">
+      <div class="row"><label>ESP32 address<small>from Serial Monitor</small></label>
+        <input type="text" id="wifiAddr" value="robotarm.local" autocapitalize="off" autocorrect="off" spellcheck="false"></div>
+      <button class="main" id="wifiOpen">Open Wi&#8209;Fi controller</button>
+      <div class="hint">Your phone and the ESP32 must be on the same Wi&#8209;Fi. No router? Join the Wi&#8209;Fi <b>RobotArm</b> (password 12345678) and use <b>192.168.4.1</b>. If <b>robotarm.local</b> does not open, type the IP address shown in the Serial Monitor.</div>
+    </div>
+    <div class="warn" id="warn"></div>
+  </div>
 
   <button class="stop" id="stopAll">STOP ALL MOTORS</button>
   <div class="sub" id="who">Controlling: all 8 arms together</div>
@@ -95,7 +116,7 @@ footer{color:var(--mute);font-size:12px;text-align:center;margin-top:16px}
       <input type="range" id="t" min="-90" max="90" value="0"><input type="number" id="tn" min="-90" max="90" value="0"></div>
     <div class="chk"><input type="checkbox" id="live"><label for="live">Move while dragging</label></div>
     <button class="main" id="go">Move</button>
-    <div class="status" id="st">Tap Connect to pair with the ESP32.</div>
+    <div class="status" id="st">Choose Bluetooth, USB cable or Wi&#8209;Fi above to connect.</div>
   </div>
 
   <div class="card">
@@ -128,7 +149,7 @@ footer{color:var(--mute);font-size:12px;text-align:center;margin-top:16px}
     <div class="seg"><button id="nm">Nudge &minus;</button><button id="np">Nudge +</button></div>
   </details></div>
 
-  <footer>ESP32 + PCA9685 · 8 arms · 16 motors · Web Bluetooth</footer>
+  <footer>ESP32 + PCA9685 · 8 arms · 16 motors · Bluetooth / USB / Wi&#8209;Fi</footer>
 </div>
 
 <script>
@@ -139,7 +160,7 @@ const $ = id => document.getElementById(id);
 const L1 = 95, L2 = 75;
 const enc = new TextEncoder(), dec = new TextDecoder();
 
-let dev = null, rx = null, txc = null, writeChain = Promise.resolve(), inBuf = '', userDisconnect = false;
+let link = null, writeChain = Promise.resolve(), inBuf = '';
 let sel = -1, b = 0, t = 0, saveMode = false, liveTimer = null, cal = null;
 const S = { est: Array.from({length: 8}, () => [0, 0]), tgt: Array.from({length: 8}, () => [0, 0]),
             presets: [[0, 0], [-45, 60], [45, -60], [-90, 90]], moving: false, loop: false, got: false };
@@ -148,78 +169,200 @@ const clamp = v => Math.max(-90, Math.min(90, Math.round(Number(v) || 0)));
 const rad = d => d * Math.PI / 180;
 function msg(text, good) { $('st').className = 'status ' + (good ? 'ok' : 'err'); $('st').textContent = text; }
 
-// ---------- Bluetooth ----------
-const connected = () => !!(rx && dev && dev.gatt.connected);
+// ---------- connection (Bluetooth / USB / Wi-Fi) ----------
+// Every link has: type, name, write(text) -> Promise, close() -> Promise
+const connected = () => !!link;
+const onEsp32Page = location.protocol === 'http:' && !/github\.io$/.test(location.hostname);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
 function setConn(state, text) {
   $('dot').className = 'dot' + (state === 'on' ? ' on' : state === 'wait' ? ' wait' : '');
   $('conn').textContent = text;
-  $('connectBtn').textContent = state === 'on' ? 'Disconnect' : 'Connect';
-  $('connectBtn').classList.toggle('on', state === 'on');
+  $('disconnectBtn').style.display = state === 'on' ? '' : 'none';
+  ['ble', 'usb', 'wifi'].forEach(k => $(k + 'Btn').classList.toggle('act', !!link && link.type === k));
 }
+function warn(html) { $('warn').innerHTML = html; $('warn').style.display = html ? 'block' : 'none'; }
+
 function cmd(line) {
-  if (!connected()) { msg('Not connected. Tap Connect first.', false); return Promise.resolve(); }
-  const data = enc.encode(line + '\n');
-  writeChain = writeChain.then(() => rx.writeValueWithResponse ? rx.writeValueWithResponse(data) : rx.writeValue(data))
-                         .catch(e => console.warn('write failed', e));
+  if (!link) { msg('Not connected. Choose Bluetooth, USB cable or Wi-Fi above.', false); return Promise.resolve(); }
+  const l = link;
+  writeChain = writeChain.then(() => l.write(line + '\n')).catch(e => console.warn('send failed', e));
   return writeChain;
 }
-async function attach() {
-  setConn('wait', 'Connecting to ' + (dev.name || 'ESP32') + '...');
-  const server = await dev.gatt.connect();
-  const svc = await server.getPrimaryService(SVC);
-  rx = await svc.getCharacteristic(RXU);
-  txc = await svc.getCharacteristic(TXU);
-  txc.addEventListener('characteristicvaluechanged', onData);
-  await txc.startNotifications();
-  inBuf = ''; writeChain = Promise.resolve();
-  setConn('on', 'Connected to ' + (dev.name || 'ESP32'));
-  msg('Connected - ready', true);
-  await cmd('Q');
-  if ($('calbox').open) loadCal();
-}
-async function connect() {
-  if (!navigator.bluetooth) { $('noBle').style.display = 'block'; return; }
-  if (connected()) { userDisconnect = true; dev.gatt.disconnect(); return; }
-  try {
-    if (!dev) {
-      dev = await navigator.bluetooth.requestDevice({ filters: [{ namePrefix: 'RobotArm' }, { services: [SVC] }], optionalServices: [SVC] });
-      dev.addEventListener('gattserverdisconnected', onDisconnected);
-    }
-    userDisconnect = false;
-    await attach();
-  } catch (e) {
-    setConn('off', 'Not connected');
-    if (e.name !== 'NotFoundError') msg('Could not connect: ' + e.message, false);
-  }
-}
-async function onDisconnected() {
-  rx = null; txc = null;
-  setConn('off', 'Disconnected');
-  if (userDisconnect) { msg('Disconnected.', false); return; }
-  for (let i = 1; i <= 3; i++) {                     // auto-reconnect
-    setConn('wait', 'Reconnecting (' + i + '/3)...');
-    await new Promise(r => setTimeout(r, 1000 * i));
-    try { await attach(); return; } catch (e) { /* try again */ }
-  }
-  setConn('off', 'Disconnected');
-  msg('Connection lost. Tap Connect.', false);
-}
-function onData(ev) {
-  inBuf += dec.decode(ev.target.value);
+function feed(text) {
+  inBuf += text;
   let i;
   while ((i = inBuf.indexOf('\n')) >= 0) {
     const line = inBuf.slice(0, i).trim(); inBuf = inBuf.slice(i + 1);
     if (line) handleLine(line);
   }
 }
+async function onLinked(l) {
+  link = l; inBuf = ''; writeChain = Promise.resolve(); S.gotTgt = false; S.lastE = 0;
+  warn('');
+  setConn('on', 'Connected by ' + l.label);
+  msg('Connected - ready', true);
+  await cmd('Q');
+  if ($('calbox').open) loadCal();
+}
+function onUnlinked(text) {
+  link = null;
+  setConn('off', 'Not connected');
+  msg(text || 'Disconnected.', false);
+}
+async function disconnect() {
+  const l = link; if (!l) return;
+  l.userClosed = true; link = null;
+  try { await l.close(); } catch (e) {}
+  onUnlinked('Disconnected.');
+}
+$('disconnectBtn').onclick = disconnect;
+
+// ---- Bluetooth (Web Bluetooth) ----
+let bleDev = null;
+async function bleAttach() {
+  setConn('wait', 'Connecting by Bluetooth...');
+  const server = await bleDev.gatt.connect();
+  const svc = await server.getPrimaryService(SVC);
+  const rx = await svc.getCharacteristic(RXU);
+  const txc = await svc.getCharacteristic(TXU);
+  txc.addEventListener('characteristicvaluechanged', ev => feed(dec.decode(ev.target.value)));
+  await txc.startNotifications();
+  await onLinked({
+    type: 'ble', label: 'Bluetooth (' + (bleDev.name || 'ESP32') + ')',
+    write: async text => {                       // 20-byte pieces work on every phone
+      const data = enc.encode(text);
+      for (let i = 0; i < data.length; i += 20) {
+        const part = data.slice(i, i + 20);
+        await (rx.writeValueWithResponse ? rx.writeValueWithResponse(part) : rx.writeValue(part));
+      }
+    },
+    close: async () => bleDev.gatt.disconnect()
+  });
+}
+async function bleConnect() {
+  if (!navigator.bluetooth) {
+    warn('This browser cannot use Bluetooth. Use <b>Chrome</b> on Android or on a computer (on iPhone, the <b>Bluefy</b> app), or choose <b>USB cable</b> / <b>Wi&#8209;Fi</b>.');
+    return;
+  }
+  if (link) await disconnect();
+  try {
+    bleDev = await navigator.bluetooth.requestDevice({ filters: [{ namePrefix: 'RobotArm' }, { services: [SVC] }], optionalServices: [SVC] });
+    bleDev.addEventListener('gattserverdisconnected', bleLost);
+    await bleAttach();
+  } catch (e) {
+    setConn('off', 'Not connected');
+    if (e.name !== 'NotFoundError') msg('Bluetooth could not connect: ' + e.message, false);
+    else warn('No <b>RobotArm</b> found? Check that the ESP32 code is uploaded and running, and on Android turn on <b>Location</b> and allow Chrome <b>Nearby devices</b>. Or use <b>USB cable</b> / <b>Wi&#8209;Fi</b>.');
+  }
+}
+async function bleLost() {
+  if (!link || link.type !== 'ble' || link.userClosed) return;
+  link = null;
+  for (let i = 1; i <= 3; i++) {                    // auto-reconnect
+    setConn('wait', 'Bluetooth reconnecting (' + i + '/3)...');
+    await sleep(1000 * i);
+    try { await bleAttach(); return; } catch (e) {}
+  }
+  onUnlinked('Bluetooth connection lost. Tap Bluetooth to connect again.');
+}
+
+// ---- USB cable (Web Serial) ----
+async function usbConnect() {
+  if (!navigator.serial) {
+    warn('This browser cannot use USB. Use <b>Chrome</b> or <b>Edge</b> on a Windows, Mac or Linux computer, or choose <b>Bluetooth</b> / <b>Wi&#8209;Fi</b>.');
+    return;
+  }
+  if (link) await disconnect();
+  let port;
+  try {
+    port = await navigator.serial.requestPort();
+    setConn('wait', 'Connecting by USB...');
+    await port.open({ baudRate: 115200 });
+  } catch (e) {
+    setConn('off', 'Not connected');
+    if (e.name === 'NotFoundError') return;
+    warn('USB could not open the port: ' + e.message + '<br>Close the Arduino Serial Monitor (only one program can use the port), then try again.');
+    return;
+  }
+  try { await port.setSignals({ dataTerminalReady: false, requestToSend: false }); } catch (e) {}
+  const reader = port.readable.getReader();
+  const writer = port.writable.getWriter();
+  const l = {
+    type: 'usb', label: 'USB cable',
+    write: text => writer.write(enc.encode(text)),
+    close: async () => {
+      try { await reader.cancel(); } catch (e) {}
+      try { reader.releaseLock(); writer.releaseLock(); } catch (e) {}
+      await port.close();
+    }
+  };
+  (async () => {                                   // read everything the ESP32 sends
+    const d = new TextDecoder();
+    try {
+      for (;;) { const { value, done } = await reader.read(); if (done) break; if (value) feed(d.decode(value, { stream: true })); }
+    } catch (e) {}
+    if (link === l && !l.userClosed) onUnlinked('USB cable disconnected.');
+  })();
+  await sleep(1500);                               // the ESP32 may restart when the port opens
+  await onLinked(l);
+  for (let k = 0; k < 4 && link === l && !S.lastE; k++) { await sleep(2000); if (!S.lastE && link === l) await cmd('Q'); }
+  if (link === l && !S.lastE) warn('USB is open but the ESP32 is not answering. Check that the controller code is uploaded, then press the ESP32 <b>EN/RST</b> button.');
+}
+
+// ---- Wi-Fi (the ESP32 serves this same page) ----
+try { const a = localStorage.getItem('armAddr'); if (a) $('wifiAddr').value = a; } catch (e) {}
+function wifiConnect() {
+  if (onEsp32Page) { wifiStart(); return; }
+  $('wifiBox').style.display = $('wifiBox').style.display === 'none' ? 'block' : 'none';
+}
+$('wifiOpen').onclick = () => {
+  let addr = $('wifiAddr').value.trim().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+  if (!addr) return;
+  try { localStorage.setItem('armAddr', addr); } catch (e) {}
+  location.href = 'http://' + addr + '/';           // the ESP32 page connects by itself
+};
+let wifiTimer = null;
+async function wifiStart() {
+  if (link && link.type === 'wifi') return;
+  if (link) await disconnect();
+  setConn('wait', 'Connecting by Wi-Fi...');
+  let fails = 0;
+  const l = {
+    type: 'wifi', label: 'Wi-Fi (' + location.host + ')',
+    write: async text => {
+      for (const line of text.split('\n').filter(Boolean)) {
+        const r = await fetch('/cmd?c=' + encodeURIComponent(line), { cache: 'no-store' });
+        feed(await r.text());
+      }
+    },
+    close: async () => { clearInterval(wifiTimer); }
+  };
+  try { const r = await fetch('/cmd?c=Q', { cache: 'no-store' }); feed(await r.text()); }
+  catch (e) { setConn('off', 'Not connected'); msg('Cannot reach the ESP32 over Wi-Fi. Reload the page to try again.', false); return; }
+  await onLinked(l);
+  clearInterval(wifiTimer);
+  wifiTimer = setInterval(async () => {             // ask for the live angles twice a second
+    if (link !== l) { clearInterval(wifiTimer); return; }
+    try { const r = await fetch('/cmd?c=E', { cache: 'no-store' }); feed(await r.text()); fails = 0; if ($('dot').className !== 'dot on') setConn('on', 'Connected by ' + l.label); }
+    catch (e) { if (++fails >= 3) setConn('wait', 'Wi-Fi: ESP32 not answering...'); }
+  }, 500);
+}
+
+$('bleBtn').onclick = bleConnect;
+$('usbBtn').onclick = usbConnect;
+$('wifiBtn').onclick = wifiConnect;
+
 function pairs(nums) { const out = []; for (let i = 0; i + 1 < nums.length; i += 2) out.push([nums[i], nums[i + 1]]); return out; }
 function handleLine(line) {
   const kind = line[0], rest = line.slice(1).trim();
   if (kind === 'I') { msg(rest, true); return; }
+  if (kind === '#') return;
   const n = rest.split(/\s+/).map(Number);
+  if (n.some(isNaN)) return;
   if (kind === 'E' && n.length >= 18) {
     S.moving = n[0] === 1; S.loop = n[1] === 1; S.est = pairs(n.slice(2));
-    if (!S.got) { S.got = true; }
+    S.lastE = Date.now();
     msg(S.loop ? 'Playing saved positions...' : S.moving ? 'Moving...' : 'Connected - ready', true);
     $('play').textContent = S.loop ? 'Stop loop' : 'Play P1 → P4 loop';
   } else if (kind === 'G' && n.length >= 16) {
@@ -280,7 +423,6 @@ function liveSend() {
 }
 function choose(i) { sel = i; const a = S.tgt[i < 0 ? 0 : i]; setAngles(a[0], a[1]); }
 
-$('connectBtn').onclick = connect;
 $('b').oninput = e => { setAngles(e.target.value, t); liveSend(); };
 $('t').oninput = e => { setAngles(b, e.target.value); liveSend(); };
 $('bn').onchange = e => { setAngles(e.target.value, t); send(); };
@@ -337,8 +479,11 @@ $('calsave').onclick = async () => {
 };
 function clampInt(v, lo, hi) { return Math.max(lo, Math.min(hi, Math.round(Number(v) || lo))); }
 
-if (!navigator.bluetooth) $('noBle').style.display = 'block';
 render();
+if (onEsp32Page) {
+  $('hint').textContent = 'You opened the page from the ESP32, so it connects over Wi-Fi by itself. Bluetooth and USB work from the GitHub website (https).';
+  wifiStart();
+}
 </script>
 </body>
 </html>

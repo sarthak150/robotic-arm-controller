@@ -1,14 +1,20 @@
 /*
-  8-ARM BLUETOOTH CONTROLLER  (ESP32 + PCA9685 + 16x MG996R 360)
-  --------------------------------------------------------------
-  Control page: the website in this repository (GitHub Pages), using Web Bluetooth.
-  Open it in Chrome / Edge on Android, Windows, Mac or Linux and tap "Connect".
-  (iPhone Safari has no Web Bluetooth - use the free "Bluefy" browser app.)
+  8-ARM CONTROLLER  (ESP32 + PCA9685 + 16x MG996R 360)
+  Connect from the website by BLUETOOTH, USB CABLE or WI-FI.
+  ----------------------------------------------------------
+  Website: https://sarthak150.github.io/robotic-arm-controller/
+    Bluetooth : Chrome on Android or a computer  (iPhone: the "Bluefy" app)
+    USB cable : Chrome / Edge on a computer, ESP32 plugged in by USB.
+                Close the Arduino Serial Monitor first (only one program can use the port).
+    Wi-Fi     : the ESP32 serves the same page itself. Open http://robotarm.local
+                or the IP printed in the Serial Monitor, from any browser on the same Wi-Fi.
+                No router? Join Wi-Fi "RobotArm" (password 12345678) and open http://192.168.4.1
 
-  Board  : ESP32 Dev Module   (Tools > Partition Scheme > "Huge APP" if the sketch is too big)
+  Board  : ESP32 Dev Module.  Tools > Partition Scheme > "Huge APP (3MB No OTA)"  <-- required
   Driver : PCA9685 16-channel board  (SDA = GPIO21, SCL = GPIO22)
-  Library: "Adafruit PWM Servo Driver Library" (Library Manager)
-           BLE and Preferences come with the ESP32 board package.
+  Library: "Adafruit PWM Servo Driver Library" (Library Manager).
+           BLE, WiFi, WebServer, ESPmDNS and Preferences come with the ESP32 board package.
+  Files  : keep page.h in the same folder as this sketch (it is the website, for Wi-Fi).
 
   Wiring (pairs): Arm 1 = CH0 base + CH1 top, Arm 2 = CH2 + CH3 ... Arm 8 = CH14 + CH15
 
@@ -19,19 +25,21 @@
   Power: 16 MG996R can draw over 10 A. Feed the PCA9685 V+ from a separate 5-6 V
   supply rated for that, and join its GND to the ESP32 GND.
 
-  ---- Bluetooth protocol (Nordic UART service, text lines ending in \n) ----
+  ---- Protocol (same text lines on Bluetooth, USB and Wi-Fi) ----
   Website -> ESP32                       ESP32 -> website
     S a b t   move (a = -1 all, 0..7)      E m l b0 t0 ... b7 t7   estimated angles
     X         stop all                     G b0 t0 ... b7 t7       target angles
     Z a       set zero                     P b t b t b t b t       saved positions
     P i b t   save position i (0..3)       C m stop off fwd back   motor calibration
     L on a    loop on/off                  I text                  info message
-    Q         send everything
+    Q         send everything              # text                  debug (ignored by website)
+    E         send live angles
     C m       read calibration of motor m
     CS m v / CO m v / CF m v / CB m v      set stop pulse / spin power / fwd / back
     CA m      copy spin power + speeds of m to all motors
     T m d     test spin 1 s (d = 1 or -1)
     N m d     nudge (drift fix)
+  Wi-Fi: GET /cmd?c=<line> returns the reply lines.
 */
 
 #include <Wire.h>
@@ -41,9 +49,18 @@
 #include <BLEServer.h>
 #include <BLEUtils.h>
 #include <BLE2902.h>
+#include <WiFi.h>
+#include <WebServer.h>
+#include <ESPmDNS.h>
+#include "page.h"
 
 // ======================= MY SETTINGS =======================
 #define BLE_NAME   "RobotArm"   // the website looks for names starting with "RobotArm"
+const char* HOME_SSID = "YOUR_WIFI_NAME";      // your 2.4 GHz Wi-Fi (leave as is to skip)
+const char* HOME_PASS = "YOUR_WIFI_PASSWORD";
+const char* AP_SSID   = "RobotArm";            // ESP32's own hotspot (always on)
+const char* AP_PASS   = "12345678";            // 8+ characters
+const char* HOSTNAME  = "robotarm";            // -> http://robotarm.local
 #define NUM_ARMS   8
 #define MIN_ANGLE -90
 #define MAX_ANGLE  90
@@ -80,6 +97,12 @@ BLECharacteristic* txChar = nullptr;
 volatile bool bleConnected = false;
 QueueHandle_t cmdQueue;
 unsigned long lastStateMs = 0;
+
+WebServer server(80);
+bool serialActive = false;      // becomes true when the website talks over USB
+bool capturing = false;         // true while answering a Wi-Fi request
+String httpBuf, serialBuf;
+bool staReported = false;
 
 // ---------------- storage ----------------
 void loadSettings() {
@@ -159,7 +182,9 @@ void service() {
 
 // ---------------- Bluetooth out ----------------
 void sendLine(String s) {
-  if (!bleConnected || txChar == nullptr) return;
+  if (capturing) httpBuf += s + "\n";            // Wi-Fi reply
+  if (serialActive) Serial.println(s);           // USB cable
+  if (!bleConnected || txChar == nullptr) return; // Bluetooth
   s += "\n";
   int mtu = bleServer->getPeerMTU(bleServer->getConnId());
   int chunk = (mtu > 23) ? mtu - 3 : 20;
@@ -251,6 +276,8 @@ void handleCommand(const char* line) {
     sendTargets(); sendState();
   } else if (cmd == "Q") {
     sendState(); sendTargets(); sendPresets();
+  } else if (cmd == "E") {
+    sendState();
   } else if (cmd == "C" && sscanf(line, "C %d", &a) == 1) {
     sendCal(clampMotor(a));
   } else if ((cmd == "CS" || cmd == "CO" || cmd == "CF" || cmd == "CB") &&
@@ -299,20 +326,62 @@ void setup() {
       RX_UUID, BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_WRITE_NR);
   rxChar->setCallbacks(new RxCB());
   svc->start();
+  // Advertising: service UUID in the packet, name in the scan response
+  // (both in one packet is too long for BLE, and the ESP32 would not show up).
   BLEAdvertising* adv = BLEDevice::getAdvertising();
-  adv->addServiceUUID(SERVICE_UUID);
-  adv->setScanResponse(true);
+  BLEAdvertisementData advData;
+  advData.setFlags(0x06);
+  advData.setCompleteServices(BLEUUID(SERVICE_UUID));
+  BLEAdvertisementData scanData;
+  scanData.setName(BLE_NAME);
+  adv->setAdvertisementData(advData);
+  adv->setScanResponseData(scanData);
   BLEDevice::startAdvertising();
+  Serial.println("# Bluetooth ready as " BLE_NAME);
 
-  Serial.println("Bluetooth ready as \"" BLE_NAME "\". Open the website and tap Connect.");
+  // Wi-Fi: own hotspot always on, plus your home Wi-Fi if set
+  WiFi.setHostname(HOSTNAME);
+  WiFi.mode(WIFI_AP_STA);
+  WiFi.softAP(AP_SSID, AP_PASS);
+  if (strcmp(HOME_SSID, "YOUR_WIFI_NAME") != 0 && strlen(HOME_SSID) > 0) WiFi.begin(HOME_SSID, HOME_PASS);
+  MDNS.begin(HOSTNAME);
+  MDNS.addService("http", "tcp", 80);
+  server.on("/", []() { server.send_P(200, "text/html; charset=utf-8", PAGE_HTML); });
+  server.on("/cmd", []() {
+    httpBuf = "";
+    capturing = true;
+    handleCommand(server.arg("c").c_str());
+    capturing = false;
+    server.sendHeader("Cache-Control", "no-store");
+    server.send(200, "text/plain", httpBuf);
+  });
+  server.begin();
+  Serial.printf("# Wi-Fi hotspot \"%s\" (password %s): open http://%s\n",
+                AP_SSID, AP_PASS, WiFi.softAPIP().toString().c_str());
 }
 
 void loop() {
   char line[64];
-  while (xQueueReceive(cmdQueue, line, 0) == pdTRUE) handleCommand(line);
+  while (xQueueReceive(cmdQueue, line, 0) == pdTRUE) handleCommand(line);   // Bluetooth
+
+  while (Serial.available()) {                                             // USB cable
+    char ch = Serial.read();
+    if (ch == '\n' || ch == '\r') {
+      if (serialBuf.length()) { serialActive = true; handleCommand(serialBuf.c_str()); serialBuf = ""; }
+    } else if (serialBuf.length() < 60) serialBuf += ch;
+  }
+
+  server.handleClient();                                                   // Wi-Fi
   service();
-  if (bleConnected && millis() - lastStateMs > 400) {
+
+  if (!staReported && WiFi.status() == WL_CONNECTED) {
+    staReported = true;
+    Serial.printf("# Home Wi-Fi connected: open http://%s  or  http://%s.local\n",
+                  WiFi.localIP().toString().c_str(), HOSTNAME);
+  }
+  if ((bleConnected || serialActive) && millis() - lastStateMs > 400) {
     lastStateMs = millis();
+    capturing = false;
     sendState();
   }
 }

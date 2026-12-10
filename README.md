@@ -1,7 +1,7 @@
-# Robotic Arm Controller (ESP32 + Bluetooth)
+# Robotic Arm Controller (ESP32 · Bluetooth / USB / Wi‑Fi)
 
-A website that controls 8 two-motor robotic arms (16 MG996R 360 servos) over Bluetooth,
-through an ESP32 and a PCA9685 16-channel servo board. All arms can move together,
+A website that controls 8 two-motor robotic arms (16 MG996R 360 servos) through an ESP32
+and a PCA9685 16-channel servo board. Connect by **Bluetooth**, **USB cable** or **Wi‑Fi**. All arms can move together,
 or you can pick one arm.
 
 **Website:** https://sarthak150.github.io/robotic-arm-controller/
@@ -15,11 +15,13 @@ or you can pick one arm.
 - Calibrate each 360 motor from the page (stop pulse, spin power, speed), saved in the ESP32
 - Set zero / Nudge to fix drift
 
-## Which browsers work
+## Three ways to connect
 
-Web Bluetooth works in **Chrome** or **Edge** on Android, Windows, Mac, Linux and ChromeOS.
-It does **not** work in Safari or on iPhone/iPad. On iPhone, use the free **Bluefy** browser app.
-Bluetooth must be on (and on Android, Location too).
+| Way | Works on | How |
+|---|---|---|
+| **Bluetooth** | Chrome on Android, Windows, Mac, Linux (iPhone: **Bluefy** app) | Open the website, tap **Bluetooth**, pick **RobotArm**. On Android turn on Location and allow Chrome "Nearby devices". |
+| **USB cable** | Chrome or Edge on a computer | Plug the ESP32 into the computer, close the Arduino Serial Monitor, open the website, tap **USB cable**, pick the ESP32's port. |
+| **Wi‑Fi** | Any browser, any phone | The ESP32 serves the same page. Put your Wi‑Fi name/password in the sketch, then open **http://robotarm.local** or the IP shown in the Serial Monitor. No router? Join Wi‑Fi **RobotArm** (password `12345678`) and open **http://192.168.4.1**. On the website, **Wi‑Fi** lets you type the address and opens it. |
 
 ## Hardware
 
@@ -34,10 +36,10 @@ Bluetooth must be on (and on Android, Location too).
 
 1. In Arduino IDE install the **ESP32 board package** (Espressif) and the
    **Adafruit PWM Servo Driver Library**.
-2. Open `firmware/arm_ble_controller/arm_ble_controller.ino`.
-   Select **ESP32 Dev Module**. If the sketch is too big, set
-   **Tools → Partition Scheme → Huge APP**. Upload.
-3. Open the website in Chrome, tap **Connect**, choose **RobotArm**.
+2. Download the folder `firmware/arm_controller/` (both `arm_controller.ino` and `page.h`)
+   and open `arm_controller.ino`. For Wi‑Fi, put your Wi‑Fi name and password under **MY SETTINGS**.
+   Select **ESP32 Dev Module** and **Tools → Partition Scheme → Huge APP (3MB No OTA)**. Upload.
+3. Connect by Bluetooth, USB cable or Wi‑Fi (see above).
 4. Open **Calibrate motors** and, for each motor:
    - tap **− 5 / + 5** until the motor is completely still (stop pulse)
    - tap **Spin forward 1 s**, type how many degrees it turned; same for **Spin back 1 s**
@@ -60,7 +62,10 @@ At the top of the sketch, under **MY SETTINGS**: Bluetooth name (keep it startin
 `RobotArm`), angle limits, loop hold time, channel mapping, and `INVERT_` for motors
 that turn the wrong way. Website colours are in the `:root` block at the top of `index.html`.
 
-## Bluetooth protocol
+## Protocol
 
-Nordic UART service (`6e400001-b5a3-f393-e0a9-e50e24dcca9e`), text lines ending in `\n`.
-The full command list is in the comment at the top of the sketch.
+The same text lines (ending in `\n`) on all three connections: Bluetooth (Nordic UART service
+`6e400001-b5a3-f393-e0a9-e50e24dcca9e`), USB serial at 115200, and Wi‑Fi (`GET /cmd?c=<line>`).
+The full command list is at the top of the sketch.
+
+If you change `index.html`, run `python3 tools/make_page_h.py` to update the copy the ESP32 serves.

@@ -47,7 +47,8 @@ The installer file is built automatically by GitHub Actions from `firmware/arm_c
 
 ### Or with Arduino IDE
 
-1. Install the **ESP32 board package** (Espressif) and the **Adafruit PWM Servo Driver Library**.
+1. Install the **ESP32 board package** (Espressif) **version 3.3.4** (version 4 changed the Bluetooth library)
+   and the **Adafruit PWM Servo Driver Library**.
 2. Download the folder `firmware/arm_controller/` (both `arm_controller.ino` and `page.h`)
    and open `arm_controller.ino`.
 3. Select **ESP32 Dev Module** and **Tools → Partition Scheme → Huge APP (3MB No OTA)**. Upload.

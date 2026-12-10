@@ -10,7 +10,8 @@
                 or the IP printed in the Serial Monitor, from any browser on the same Wi-Fi.
                 No router? Join Wi-Fi "RobotArm" (password 12345678) and open http://192.168.4.1
 
-  Board  : ESP32 Dev Module.  Tools > Partition Scheme > "Huge APP (3MB No OTA)"  <-- required
+  Board  : ESP32 Dev Module, board package "esp32" version 3.3.4 (not 4.x).
+           Tools > Partition Scheme > "Huge APP (3MB No OTA)"  <-- required
   Driver : PCA9685 16-channel board  (SDA = GPIO21, SCL = GPIO22)
   Library: "Adafruit PWM Servo Driver Library" (Library Manager).
            BLE, WiFi, WebServer, ESPmDNS and Preferences come with the ESP32 board package.
@@ -44,6 +45,10 @@
   Wi-Fi: GET /cmd?c=<line> returns the reply lines.
 */
 
+#include <Arduino.h>
+#if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR >= 4
+#error "Use ESP32 board package 3.3.4: Tools > Board > Boards Manager > esp32 > pick version 3.3.4 > Install. (Version 4 changed the Bluetooth library.)"
+#endif
 #include <Wire.h>
 #include <Preferences.h>
 #include <Adafruit_PWMServoDriver.h>

@@ -398,7 +398,7 @@ function showWifi(rest) {
 function pairs(nums) { const out = []; for (let i = 0; i + 1 < nums.length; i += 2) out.push([nums[i], nums[i + 1]]); return out; }
 function handleLine(line) {
   const kind = line[0], rest = line.slice(1).trim();
-  if (kind === 'I') { msg(rest, true); return; }
+  if (kind === 'I') { if (rest[0] === '!') warn(rest.slice(1)); else { warn(''); msg(rest, true); } return; }
   if (kind === '#') return;
   if (kind === 'W') return showWifi(rest);
   const n = rest.split(/\s+/).map(Number);

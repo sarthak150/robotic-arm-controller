@@ -110,6 +110,7 @@ bool serialActive = false;      // becomes true when the website talks over USB
 bool capturing = false;         // true while answering a Wi-Fi request
 String httpBuf, serialBuf;
 bool staReported = false;
+bool pcaFound = false;          // servo board answered on I2C at boot
 String wifiSsid, wifiPass;      // home Wi-Fi (from the website, or MY SETTINGS)
 
 // ---------------- storage ----------------
@@ -295,6 +296,8 @@ void handleCommand(const char* line) {
     sendTargets(); sendState();
   } else if (cmd == "Q") {
     sendState(); sendTargets(); sendPresets();
+    if (!pcaFound) sendLine("I !Servo board (PCA9685) not found. Check: SDA to GPIO21, SCL to GPIO22, VCC to 3.3V, GND to GND. Then press the ESP32 EN/RST button.");
+    else sendLine("I Servo board found. Motors need 5-6 V on the board's V+ screw terminal.");
   } else if (cmd == "E") {
     sendState();
   } else if (cmd == "WI") {
@@ -339,6 +342,9 @@ void setup() {
   for (int a = 0; a < NUM_ARMS; a++) { inv[BASE_CH[a]] = INVERT_BASE[a]; inv[TOP_CH[a]] = INVERT_TOP[a]; }
 
   Wire.begin(21, 22);
+  Wire.beginTransmission(0x40);
+  pcaFound = (Wire.endTransmission() == 0);
+  Serial.println(pcaFound ? "# Servo board found" : "# Servo board NOT found - check SDA/SCL/VCC/GND");
   pca.begin();
   pca.setOscillatorFrequency(27000000);
   pca.setPWMFreq(SERVO_FREQ);

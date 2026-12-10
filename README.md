@@ -12,6 +12,7 @@ or you can pick one arm.
 - See a live drawing of every arm
 - Save 4 positions (P1–P4) and play them in a loop (the loop runs on the ESP32)
 - STOP ALL MOTORS button
+- Motor check: at power-on every motor moves a little, one after another; all motors wiggle when the website connects; **Test one by one** / **Wiggle all** buttons
 - Calibrate each 360 motor from the page (stop pulse, spin power, speed), saved in the ESP32
 - Set zero / Nudge to fix drift
 

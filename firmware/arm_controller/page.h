@@ -131,6 +131,13 @@ footer{color:var(--mute);font-size:12px;text-align:center;margin-top:16px}
   </div>
 
   <div class="card">
+    <div class="title">Check motors</div>
+    <div class="sub">Each motor turns a little forward and back, so you can see that it works. The motor being tested is named below. If a motor does not move, check its plug and the 5&ndash;6&nbsp;V power.</div>
+    <div class="seg"><button id="testAll">Test one by one</button><button id="wiggle">Wiggle all</button></div>
+    <div class="status ok" id="testSt"></div>
+  </div>
+
+  <div class="card">
     <div class="title">Saved positions</div>
     <div class="grid">
       <button data-p="0">P1</button><button data-p="1">P2</button><button data-p="2">P3</button><button data-p="3">P4</button>
@@ -398,7 +405,7 @@ function showWifi(rest) {
 function pairs(nums) { const out = []; for (let i = 0; i + 1 < nums.length; i += 2) out.push([nums[i], nums[i + 1]]); return out; }
 function handleLine(line) {
   const kind = line[0], rest = line.slice(1).trim();
-  if (kind === 'I') { if (rest[0] === '!') warn(rest.slice(1)); else { warn(''); msg(rest, true); } return; }
+  if (kind === 'I') { if (rest[0] === '!') warn(rest.slice(1)); else { warn(''); msg(rest, true); S.infoUntil = Date.now() + 2500; if (/^(Testing|Motor test)/.test(rest)) $('testSt').textContent = rest; } return; }
   if (kind === '#') return;
   if (kind === 'W') return showWifi(rest);
   const n = rest.split(/\s+/).map(Number);
@@ -406,7 +413,7 @@ function handleLine(line) {
   if (kind === 'E' && n.length >= 18) {
     S.moving = n[0] === 1; S.loop = n[1] === 1; S.est = pairs(n.slice(2));
     S.lastE = Date.now();
-    msg(S.loop ? 'Playing saved positions...' : S.moving ? 'Moving...' : 'Connected - ready', true);
+    if (!(S.infoUntil > Date.now())) msg(S.loop ? 'Playing saved positions...' : S.moving ? 'Moving...' : 'Connected - ready', true);
     $('play').textContent = S.loop ? 'Stop loop' : 'Play P1 → P4 loop';
   } else if (kind === 'G' && n.length >= 16) {
     const first = !S.gotTgt; S.tgt = pairs(n); S.gotTgt = true;
@@ -474,6 +481,8 @@ $('go').onclick = send;
 $('allBtn').onclick = () => choose(-1);
 document.querySelectorAll('.mini').forEach((m, i) => m.onclick = () => choose(i));
 $('stopAll').onclick = () => cmd('X');
+$('testAll').onclick = () => cmd('TA');
+$('wiggle').onclick = () => cmd('TW');
 $('home').onclick = () => { setAngles(0, 0); send(); };
 $('play').onclick = () => cmd('L ' + (S.loop ? 0 : 1) + ' ' + sel);
 $('zero').onclick = () => {

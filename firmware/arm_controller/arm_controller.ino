@@ -40,6 +40,7 @@
     CA m      copy spin power + speeds of m to all motors
     T m d     test spin 1 s (d = 1 or -1)
     N m d     nudge (drift fix)
+    TA        test every motor one by one   TW   quick wiggle of all motors
     WS ssid<TAB>pass   save home Wi-Fi     W apIP homeIP ssid      Wi-Fi addresses
     WI        send Wi-Fi addresses
   Wi-Fi: GET /cmd?c=<line> returns the reply lines.
@@ -73,6 +74,9 @@ const char* HOSTNAME  = "robotarm";            // -> http://robotarm.local
 #define MAX_ANGLE  90
 #define HOLD_MS  1500           // loop: time at each saved position
 #define NUDGE_MS  80
+#define BOOT_TEST     true      // power-on: each motor moves a little, one after another
+#define CONNECT_WIGGLE true     // website connects: all motors wiggle once
+#define TEST_MS      250        // how long each test move spins
 
 const int BASE_CH[NUM_ARMS] = {0, 2, 4, 6, 8, 10, 12, 14};
 const int TOP_CH [NUM_ARMS] = {1, 3, 5, 7, 9, 11, 13, 15};
@@ -111,6 +115,10 @@ bool capturing = false;         // true while answering a Wi-Fi request
 String httpBuf, serialBuf;
 bool staReported = false;
 bool pcaFound = false;          // servo board answered on I2C at boot
+
+// motor test: 1 = one motor after another, 2 = all motors together
+int testMode = 0, testStep = 0;
+unsigned long testNext = 0, lastWiggle = 0;
 String wifiSsid, wifiPass;      // home Wi-Fi (from the website, or MY SETTINGS)
 
 // ---------------- storage ----------------
@@ -156,7 +164,7 @@ void rawRun(int m, int d, unsigned long ms) {
 }
 
 void haltMotor(int m) { est[m] = liveEst(m); target[m] = est[m]; active[m] = false; writeStop(m); }
-void stopAll()        { loopOn = false; for (int m = 0; m < 16; m++) haltMotor(m); }
+void stopAll()        { loopOn = false; testMode = 0; for (int m = 0; m < 16; m++) haltMotor(m); }
 bool anyMoving()      { for (int m = 0; m < 16; m++) if (active[m] && track[m]) return true; return false; }
 
 void moveArms(int arm, float b, float t) {
@@ -168,6 +176,44 @@ void moveArms(int arm, float b, float t) {
 }
 
 void sendTargets();
+void sendLine(String s);
+
+void startTest(int mode) {
+  if (testMode) return;
+  loopOn = false;
+  testMode = mode; testStep = 0; testNext = millis();
+}
+
+// Each test move spins forward then back by the same time, so the arm
+// ends where it started and the angle reading is not changed.
+void runTestStep();
+void runTest() {                     // guard: sendLine() can call service() again
+  static bool busy = false;
+  if (busy || !testMode || (long)(millis() - testNext) < 0) return;
+  busy = true;
+  runTestStep();
+  busy = false;
+}
+void runTestStep() {
+  if (testMode == 1) {                         // one motor after another
+    int m = testStep / 2;
+    if (m >= 16) { testMode = 0; sendLine("I Motor test finished"); return; }
+    int a = m / 2;
+    if (testStep % 2 == 0) {
+      sendLine("I Testing Arm " + String(a + 1) + (m % 2 ? " - Motor 2 top" : " - Motor 1 base") + " (CH" + String(m) + ")");
+      rawRun(m, 1, TEST_MS);
+      testNext = millis() + TEST_MS + 80;
+    } else {
+      rawRun(m, -1, TEST_MS);
+      testNext = millis() + TEST_MS + 250;
+    }
+  } else {                                     // all motors together, twice
+    if (testStep >= 4) { testMode = 0; return; }
+    for (int m = 0; m < 16; m++) rawRun(m, testStep % 2 ? -1 : 1, TEST_MS);
+    testNext = millis() + TEST_MS + 80;
+  }
+  testStep++;
+}
 
 void service() {
   unsigned long now = millis();
@@ -178,6 +224,7 @@ void service() {
       active[m] = false;
     }
   }
+  runTest();
   if (loopOn && !anyMoving()) {
     if (holdUntil == 0) holdUntil = now + HOLD_MS;
     else if ((long)(now - holdUntil) >= 0) {
@@ -272,7 +319,7 @@ void handleCommand(const char* line) {
   String cmd = c;
 
   if (cmd == "S" && sscanf(line, "S %d %d %d", &a, &b, &t) == 3) {
-    loopOn = false; moveArms(clampArm(a), b, t); sendTargets(); sendState();
+    loopOn = false; testMode = 0; moveArms(clampArm(a), b, t); sendTargets(); sendState();
   } else if (cmd == "X") {
     stopAll(); sendTargets(); sendState();
   } else if (cmd == "Z" && sscanf(line, "Z %d", &a) == 1) {
@@ -294,8 +341,13 @@ void handleCommand(const char* line) {
       moveArms(loopArm, presets[0][0], presets[0][1]);
     } else loopOn = false;
     sendTargets(); sendState();
+  } else if (cmd == "TA") {
+    startTest(1);
+  } else if (cmd == "TW") {
+    startTest(2);
   } else if (cmd == "Q") {
     sendState(); sendTargets(); sendPresets();
+    if (CONNECT_WIGGLE && !testMode && millis() - lastWiggle > 5000) { lastWiggle = millis(); startTest(2); }
     if (!pcaFound) sendLine("I !Servo board (PCA9685) not found. Check: SDA to GPIO21, SCL to GPIO22, VCC to 3.3V, GND to GND. Then press the ESP32 EN/RST button.");
     else sendLine("I Servo board found. Motors need 5-6 V on the board's V+ screw terminal.");
   } else if (cmd == "E") {
@@ -376,6 +428,7 @@ void setup() {
   adv->setScanResponseData(scanData);
   BLEDevice::startAdvertising();
   Serial.println("# Bluetooth ready as " BLE_NAME);
+  if (BOOT_TEST) { startTest(1); testNext = millis() + 1000; }   // give the power a moment
 
   // Wi-Fi: own hotspot always on, plus your home Wi-Fi if set
   WiFi.setHostname(HOSTNAME);

@@ -1,0 +1,344 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#1f6feb">
+<title>Robotic Arm Controller</title>
+<style>
+:root{--ac:#1f6feb;--bg:#f3f3f0;--card:#fff;--ink:#1d1d1b;--mute:#6b6b66;--line:#e2e2dc}
+*{box-sizing:border-box}
+body{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;margin:0;background:var(--bg);color:var(--ink)}
+.wrap{max-width:520px;margin:0 auto;padding:12px 14px 48px}
+header{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:4px 0 10px}
+h1{font-size:20px;margin:0}
+.sub{color:var(--mute);font-size:13px;margin:2px 0 10px}
+.pill{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--mute)}
+.dot{width:10px;height:10px;border-radius:50%;background:#c62828}
+.dot.on{background:#1a7f37}.dot.wait{background:#e8a500}
+.card{background:var(--card);border-radius:14px;padding:14px;margin-bottom:12px;box-shadow:0 1px 3px rgba(0,0,0,.08)}
+svg{width:100%;height:auto;display:block}
+.row{display:flex;align-items:center;gap:10px;margin:12px 0}
+.row label{width:96px;font-weight:600;font-size:14px}
+.row small{display:block;font-weight:400;color:#888;font-size:11px}
+input[type=range]{flex:1;height:28px;accent-color:var(--ac)}
+input[type=number],select{padding:7px;font-size:16px;border:1px solid #ccc;border-radius:8px;background:#fff;color:var(--ink)}
+input[type=number]{width:70px;text-align:center}
+select{flex:1;min-width:0}
+button{padding:11px 8px;font-size:15px;border:0;border-radius:10px;background:#e9e9e4;color:var(--ink);cursor:pointer}
+button:active{opacity:.7}
+button:disabled{opacity:.45}
+.main{background:var(--ac);color:#fff;width:100%;font-weight:600;margin-top:6px}
+.connect{background:var(--ac);color:#fff;font-weight:600;padding:10px 14px}
+.connect.on{background:#e9e9e4;color:var(--ink)}
+.stop{position:sticky;top:6px;z-index:5;background:#d32f2f;color:#fff;width:100%;font-weight:700;font-size:17px;padding:13px;margin-bottom:10px;box-shadow:0 2px 6px rgba(0,0,0,.2)}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.seg{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}
+.minis{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:8px}
+.mini{background:#f6f6f3;border-radius:10px;padding:3px 3px 5px;border:2px solid transparent;text-align:center;font-size:12px;cursor:pointer}
+.mini.sel{border-color:var(--ac);background:#fff}
+.on-y{background:#ffd866}
+.allon{outline:3px solid #ffd866}
+.status{font-size:13px;margin-top:10px;color:var(--mute)}
+.ok{color:#1a7f37}.err{color:#c62828}
+.title{font-weight:600;margin-bottom:6px}
+.chk{display:flex;gap:8px;align-items:center;font-size:14px;margin:8px 0}
+summary{font-weight:600;font-size:16px;cursor:pointer}
+.val{min-width:60px;text-align:center;font-weight:600;font-size:16px}
+.warn{background:#fff4e5;color:#7a4b00;border-radius:12px;padding:12px;font-size:14px;margin-bottom:12px;display:none}
+footer{color:var(--mute);font-size:12px;text-align:center;margin-top:16px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>Robotic Arm Controller</h1>
+      <span class="pill"><span class="dot" id="dot"></span><span id="conn">Not connected</span></span>
+    </div>
+    <button class="connect" id="connectBtn">Connect</button>
+  </header>
+
+  <div class="warn" id="noBle">This browser has no Bluetooth support. Open this page in <b>Chrome</b> or <b>Edge</b> on Android, Windows, Mac or Linux. On iPhone, use the free <b>Bluefy</b> app.</div>
+
+  <button class="stop" id="stopAll">STOP ALL MOTORS</button>
+  <div class="sub" id="who">Controlling: all 8 arms together</div>
+
+  <div class="card">
+    <svg id="big" viewBox="-180 -190 360 275" aria-label="Arm drawing">
+      <line x1="-175" y1="10" x2="175" y2="10" stroke="#ccc" stroke-width="2"/>
+      <rect x="-34" y="-6" width="68" height="16" rx="4" fill="#9a9a94"/>
+      <line id="g1" stroke="var(--ac)" stroke-opacity=".18" stroke-width="16" stroke-linecap="round"/>
+      <line id="g2" stroke="var(--ac)" stroke-opacity=".18" stroke-width="12" stroke-linecap="round"/>
+      <line id="l1" stroke="#3b3b38" stroke-width="16" stroke-linecap="round"/>
+      <line id="l2" stroke="#6b6b66" stroke-width="12" stroke-linecap="round"/>
+      <circle cx="0" cy="0" r="11" fill="var(--ac)"/>
+      <circle id="j2" r="9" fill="#e8590c"/>
+      <circle id="tip" r="5" fill="#1d1d1b"/>
+      <text x="-172" y="-174" font-size="12" fill="#6b6b66">Blue joint = Motor 1 (base)</text>
+      <text x="-172" y="-158" font-size="12" fill="#6b6b66">Orange joint = Motor 2 (top)</text>
+      <text x="-172" y="-142" font-size="12" fill="#6b6b66">Faint arm = your target</text>
+      <text id="lab" x="172" y="-174" font-size="12" fill="#6b6b66" text-anchor="end"></text>
+    </svg>
+  </div>
+
+  <div class="card">
+    <div class="title">Choose arms</div>
+    <button class="main" id="allBtn">All 8 arms together</button>
+    <div class="minis" id="minis"></div>
+  </div>
+
+  <div class="card">
+    <div class="row"><label>Motor 1<small>base</small></label>
+      <input type="range" id="b" min="-90" max="90" value="0"><input type="number" id="bn" min="-90" max="90" value="0"></div>
+    <div class="row"><label>Motor 2<small>top</small></label>
+      <input type="range" id="t" min="-90" max="90" value="0"><input type="number" id="tn" min="-90" max="90" value="0"></div>
+    <div class="chk"><input type="checkbox" id="live"><label for="live">Move while dragging</label></div>
+    <button class="main" id="go">Move</button>
+    <div class="status" id="st">Tap Connect to pair with the ESP32.</div>
+  </div>
+
+  <div class="card">
+    <div class="title">Saved positions</div>
+    <div class="grid">
+      <button data-p="0">P1</button><button data-p="1">P2</button><button data-p="2">P3</button><button data-p="3">P4</button>
+    </div>
+    <div class="seg"><button id="save">Save mode: off</button><button id="home">Home (0, 0)</button></div>
+    <button class="main" id="play">Play P1 &rarr; P4 loop</button>
+  </div>
+
+  <div class="card">
+    <div class="title">Set zero</div>
+    <div class="sub">Tap STOP, stand the chosen arm(s) straight up by hand, then tap below. Do this whenever the arms drift.</div>
+    <button id="zero" style="width:100%">Arms are straight up: set 0, 0</button>
+  </div>
+
+  <div class="card"><details id="calbox"><summary>Calibrate motors</summary>
+    <div class="row"><label>Motor</label><select id="cm"></select></div>
+    <div class="row"><label>Stop pulse<small>tap until it is still</small></label>
+      <button id="sm">&minus; 5</button><span class="val" id="sv">-</span><button id="sp">+ 5</button></div>
+    <div class="row"><label>Spin power<small>µs away from stop</small></label><input type="number" id="off"></div>
+    <div class="seg"><button id="tf">Spin forward 1 s</button><button id="tb">Spin back 1 s</button></div>
+    <div class="row"><label>Forward<small>degrees turned in 1 s</small></label><input type="number" id="fwd"></div>
+    <div class="row"><label>Back<small>degrees turned in 1 s</small></label><input type="number" id="bk"></div>
+    <div class="chk"><input type="checkbox" id="toall"><label for="toall">Use spin power + speeds for all 16 motors</label></div>
+    <button class="main" id="calsave">Save calibration</button>
+    <div class="title" style="margin-top:16px">Fix drift</div>
+    <div class="sub">Turns this motor a little without changing its angle reading.</div>
+    <div class="seg"><button id="nm">Nudge &minus;</button><button id="np">Nudge +</button></div>
+  </details></div>
+
+  <footer>ESP32 + PCA9685 · 8 arms · 16 motors · Web Bluetooth</footer>
+</div>
+
+<script>
+const SVC = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
+const RXU = '6e400002-b5a3-f393-e0a9-e50e24dcca9e';
+const TXU = '6e400003-b5a3-f393-e0a9-e50e24dcca9e';
+const $ = id => document.getElementById(id);
+const L1 = 95, L2 = 75;
+const enc = new TextEncoder(), dec = new TextDecoder();
+
+let dev = null, rx = null, txc = null, writeChain = Promise.resolve(), inBuf = '', userDisconnect = false;
+let sel = -1, b = 0, t = 0, saveMode = false, liveTimer = null, cal = null;
+const S = { est: Array.from({length: 8}, () => [0, 0]), tgt: Array.from({length: 8}, () => [0, 0]),
+            presets: [[0, 0], [-45, 60], [45, -60], [-90, 90]], moving: false, loop: false, got: false };
+
+const clamp = v => Math.max(-90, Math.min(90, Math.round(Number(v) || 0)));
+const rad = d => d * Math.PI / 180;
+function msg(text, good) { $('st').className = 'status ' + (good ? 'ok' : 'err'); $('st').textContent = text; }
+
+// ---------- Bluetooth ----------
+const connected = () => !!(rx && dev && dev.gatt.connected);
+function setConn(state, text) {
+  $('dot').className = 'dot' + (state === 'on' ? ' on' : state === 'wait' ? ' wait' : '');
+  $('conn').textContent = text;
+  $('connectBtn').textContent = state === 'on' ? 'Disconnect' : 'Connect';
+  $('connectBtn').classList.toggle('on', state === 'on');
+}
+function cmd(line) {
+  if (!connected()) { msg('Not connected. Tap Connect first.', false); return Promise.resolve(); }
+  const data = enc.encode(line + '\n');
+  writeChain = writeChain.then(() => rx.writeValueWithResponse ? rx.writeValueWithResponse(data) : rx.writeValue(data))
+                         .catch(e => console.warn('write failed', e));
+  return writeChain;
+}
+async function attach() {
+  setConn('wait', 'Connecting to ' + (dev.name || 'ESP32') + '...');
+  const server = await dev.gatt.connect();
+  const svc = await server.getPrimaryService(SVC);
+  rx = await svc.getCharacteristic(RXU);
+  txc = await svc.getCharacteristic(TXU);
+  txc.addEventListener('characteristicvaluechanged', onData);
+  await txc.startNotifications();
+  inBuf = ''; writeChain = Promise.resolve();
+  setConn('on', 'Connected to ' + (dev.name || 'ESP32'));
+  msg('Connected - ready', true);
+  await cmd('Q');
+  if ($('calbox').open) loadCal();
+}
+async function connect() {
+  if (!navigator.bluetooth) { $('noBle').style.display = 'block'; return; }
+  if (connected()) { userDisconnect = true; dev.gatt.disconnect(); return; }
+  try {
+    if (!dev) {
+      dev = await navigator.bluetooth.requestDevice({ filters: [{ namePrefix: 'RobotArm' }, { services: [SVC] }], optionalServices: [SVC] });
+      dev.addEventListener('gattserverdisconnected', onDisconnected);
+    }
+    userDisconnect = false;
+    await attach();
+  } catch (e) {
+    setConn('off', 'Not connected');
+    if (e.name !== 'NotFoundError') msg('Could not connect: ' + e.message, false);
+  }
+}
+async function onDisconnected() {
+  rx = null; txc = null;
+  setConn('off', 'Disconnected');
+  if (userDisconnect) { msg('Disconnected.', false); return; }
+  for (let i = 1; i <= 3; i++) {                     // auto-reconnect
+    setConn('wait', 'Reconnecting (' + i + '/3)...');
+    await new Promise(r => setTimeout(r, 1000 * i));
+    try { await attach(); return; } catch (e) { /* try again */ }
+  }
+  setConn('off', 'Disconnected');
+  msg('Connection lost. Tap Connect.', false);
+}
+function onData(ev) {
+  inBuf += dec.decode(ev.target.value);
+  let i;
+  while ((i = inBuf.indexOf('\n')) >= 0) {
+    const line = inBuf.slice(0, i).trim(); inBuf = inBuf.slice(i + 1);
+    if (line) handleLine(line);
+  }
+}
+function pairs(nums) { const out = []; for (let i = 0; i + 1 < nums.length; i += 2) out.push([nums[i], nums[i + 1]]); return out; }
+function handleLine(line) {
+  const kind = line[0], rest = line.slice(1).trim();
+  if (kind === 'I') { msg(rest, true); return; }
+  const n = rest.split(/\s+/).map(Number);
+  if (kind === 'E' && n.length >= 18) {
+    S.moving = n[0] === 1; S.loop = n[1] === 1; S.est = pairs(n.slice(2));
+    if (!S.got) { S.got = true; }
+    msg(S.loop ? 'Playing saved positions...' : S.moving ? 'Moving...' : 'Connected - ready', true);
+    $('play').textContent = S.loop ? 'Stop loop' : 'Play P1 → P4 loop';
+  } else if (kind === 'G' && n.length >= 16) {
+    const first = !S.gotTgt; S.tgt = pairs(n); S.gotTgt = true;
+    if (first) choose(sel);
+  } else if (kind === 'P' && n.length >= 8) {
+    S.presets = pairs(n);
+  } else if (kind === 'C' && n.length >= 5) {
+    if (n[0] === Number($('cm').value)) showCal({ m: n[0], stop: n[1], off: n[2], fwd: n[3], back: n[4] });
+  }
+  render();
+}
+
+// ---------- drawing ----------
+function pts(B, T) {
+  const x1 = L1 * Math.sin(rad(B)), y1 = -L1 * Math.cos(rad(B));
+  return [x1, y1, x1 + L2 * Math.sin(rad(B + T)), y1 - L2 * Math.cos(rad(B + T))];
+}
+function line(e, ax, ay, bx, by) { e.setAttribute('x1', ax); e.setAttribute('y1', ay); e.setAttribute('x2', bx); e.setAttribute('y2', by); }
+
+let mh = '';
+for (let i = 0; i < 8; i++) mh += '<div class="mini" data-a="' + i + '"><svg viewBox="-180 -190 360 275">' +
+  '<line x1="-175" y1="10" x2="175" y2="10" stroke="#ccc" stroke-width="6"/>' +
+  '<line class="m1" stroke="#3b3b38" stroke-width="24" stroke-linecap="round"/>' +
+  '<line class="m2" stroke="#e8590c" stroke-width="20" stroke-linecap="round"/></svg>Arm ' + (i + 1) + '</div>';
+$('minis').innerHTML = mh;
+
+function render() {
+  const shown = sel < 0 ? 0 : sel;
+  $('who').textContent = sel < 0 ? 'Controlling: all 8 arms together' : 'Controlling: Arm ' + (sel + 1) + ' only';
+  $('allBtn').classList.toggle('allon', sel < 0);
+  document.querySelectorAll('.mini').forEach((m, i) => m.classList.toggle('sel', sel < 0 || sel === i));
+  const [gx1, gy1, gx2, gy2] = pts(b, t);
+  line($('g1'), 0, 0, gx1, gy1); line($('g2'), gx1, gy1, gx2, gy2);
+  const a = connected() ? S.est[shown] : [b, t];
+  const [x1, y1, x2, y2] = pts(a[0], a[1]);
+  line($('l1'), 0, 0, x1, y1); line($('l2'), x1, y1, x2, y2);
+  $('j2').setAttribute('cx', x1); $('j2').setAttribute('cy', y1);
+  $('tip').setAttribute('cx', x2); $('tip').setAttribute('cy', y2);
+  $('lab').textContent = 'Arm ' + (shown + 1) + ':  M1 ' + a[0] + '°  M2 ' + a[1] + '°';
+  document.querySelectorAll('.mini').forEach((m, i) => {
+    const e = connected() ? S.est[i] : (sel < 0 || sel === i ? [b, t] : S.est[i]);
+    const [p, q, r, s] = pts(e[0], e[1]);
+    line(m.querySelector('.m1'), 0, 0, p, q); line(m.querySelector('.m2'), p, q, r, s);
+  });
+}
+
+// ---------- controls ----------
+function setAngles(nb, nt) {
+  b = clamp(nb); t = clamp(nt);
+  $('b').value = b; $('bn').value = b; $('t').value = t; $('tn').value = t;
+  render();
+}
+function send() { return cmd('S ' + sel + ' ' + b + ' ' + t); }
+function liveSend() {
+  if (!$('live').checked || liveTimer) return;
+  liveTimer = setTimeout(() => { liveTimer = null; send(); }, 300);
+}
+function choose(i) { sel = i; const a = S.tgt[i < 0 ? 0 : i]; setAngles(a[0], a[1]); }
+
+$('connectBtn').onclick = connect;
+$('b').oninput = e => { setAngles(e.target.value, t); liveSend(); };
+$('t').oninput = e => { setAngles(b, e.target.value); liveSend(); };
+$('bn').onchange = e => { setAngles(e.target.value, t); send(); };
+$('tn').onchange = e => { setAngles(b, e.target.value); send(); };
+$('go').onclick = send;
+$('allBtn').onclick = () => choose(-1);
+document.querySelectorAll('.mini').forEach((m, i) => m.onclick = () => choose(i));
+$('stopAll').onclick = () => cmd('X');
+$('home').onclick = () => { setAngles(0, 0); send(); };
+$('play').onclick = () => cmd('L ' + (S.loop ? 0 : 1) + ' ' + sel);
+$('zero').onclick = () => {
+  const who = sel < 0 ? 'all 8 arms' : 'Arm ' + (sel + 1);
+  if (confirm('Is ' + who + ' standing straight up now?')) { cmd('Z ' + sel); setAngles(0, 0); }
+};
+$('save').onclick = () => {
+  saveMode = !saveMode;
+  $('save').textContent = 'Save mode: ' + (saveMode ? 'ON - tap a P' : 'off');
+  $('save').classList.toggle('on-y', saveMode);
+};
+document.querySelectorAll('[data-p]').forEach(btn => btn.onclick = () => {
+  const i = Number(btn.dataset.p);
+  if (saveMode) {
+    cmd('P ' + i + ' ' + b + ' ' + t);
+    saveMode = false; $('save').textContent = 'Save mode: off'; $('save').classList.remove('on-y');
+    btn.textContent = 'Saved'; setTimeout(() => btn.textContent = 'P' + (i + 1), 800);
+  } else { setAngles(S.presets[i][0], S.presets[i][1]); send(); }
+});
+
+// ---------- calibration ----------
+let opts = '';
+for (let a = 0; a < 8; a++) {
+  opts += '<option value="' + (2 * a) + '">Arm ' + (a + 1) + ' - Motor 1 base (CH' + (2 * a) + ')</option>';
+  opts += '<option value="' + (2 * a + 1) + '">Arm ' + (a + 1) + ' - Motor 2 top (CH' + (2 * a + 1) + ')</option>';
+}
+$('cm').innerHTML = opts;
+const cm = () => $('cm').value;
+function showCal(c) { cal = c; $('sv').textContent = c.stop; $('off').value = c.off; $('fwd').value = c.fwd; $('bk').value = c.back; }
+function loadCal() { cal = null; $('sv').textContent = '-'; cmd('C ' + cm()); }
+$('cm').onchange = loadCal;
+$('calbox').ontoggle = () => { if ($('calbox').open) loadCal(); };
+$('sm').onclick = () => cal && cmd('CS ' + cm() + ' ' + (cal.stop - 5));
+$('sp').onclick = () => cal && cmd('CS ' + cm() + ' ' + (cal.stop + 5));
+$('tf').onclick = () => cmd('T ' + cm() + ' 1');
+$('tb').onclick = () => cmd('T ' + cm() + ' -1');
+$('nm').onclick = () => cmd('N ' + cm() + ' -1');
+$('np').onclick = () => cmd('N ' + cm() + ' 1');
+$('calsave').onclick = async () => {
+  const m = cm();
+  await cmd('CO ' + m + ' ' + clampInt($('off').value, 20, 500));
+  await cmd('CF ' + m + ' ' + clampInt($('fwd').value, 1, 2000));
+  await cmd('CB ' + m + ' ' + clampInt($('bk').value, 1, 2000));
+  if ($('toall').checked) await cmd('CA ' + m);
+  else if (connected()) msg('Calibration saved for this motor', true);
+};
+function clampInt(v, lo, hi) { return Math.max(lo, Math.min(hi, Math.round(Number(v) || lo))); }
+
+if (!navigator.bluetooth) $('noBle').style.display = 'block';
+render();
+</script>
+</body>
+</html>

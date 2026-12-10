@@ -1,0 +1,318 @@
+/*
+  8-ARM BLUETOOTH CONTROLLER  (ESP32 + PCA9685 + 16x MG996R 360)
+  --------------------------------------------------------------
+  Control page: the website in this repository (GitHub Pages), using Web Bluetooth.
+  Open it in Chrome / Edge on Android, Windows, Mac or Linux and tap "Connect".
+  (iPhone Safari has no Web Bluetooth - use the free "Bluefy" browser app.)
+
+  Board  : ESP32 Dev Module   (Tools > Partition Scheme > "Huge APP" if the sketch is too big)
+  Driver : PCA9685 16-channel board  (SDA = GPIO21, SCL = GPIO22)
+  Library: "Adafruit PWM Servo Driver Library" (Library Manager)
+           BLE and Preferences come with the ESP32 board package.
+
+  Wiring (pairs): Arm 1 = CH0 base + CH1 top, Arm 2 = CH2 + CH3 ... Arm 8 = CH14 + CH15
+
+  360 SERVOS: a 360 servo has no angle sensor. It only spins or stops, so this sketch
+  spins each motor for (degrees / measured speed) and keeps an ESTIMATE of the angle.
+  Calibrate each motor once from the website, then use "Set zero" when arms drift.
+
+  Power: 16 MG996R can draw over 10 A. Feed the PCA9685 V+ from a separate 5-6 V
+  supply rated for that, and join its GND to the ESP32 GND.
+
+  ---- Bluetooth protocol (Nordic UART service, text lines ending in \n) ----
+  Website -> ESP32                       ESP32 -> website
+    S a b t   move (a = -1 all, 0..7)      E m l b0 t0 ... b7 t7   estimated angles
+    X         stop all                     G b0 t0 ... b7 t7       target angles
+    Z a       set zero                     P b t b t b t b t       saved positions
+    P i b t   save position i (0..3)       C m stop off fwd back   motor calibration
+    L on a    loop on/off                  I text                  info message
+    Q         send everything
+    C m       read calibration of motor m
+    CS m v / CO m v / CF m v / CB m v      set stop pulse / spin power / fwd / back
+    CA m      copy spin power + speeds of m to all motors
+    T m d     test spin 1 s (d = 1 or -1)
+    N m d     nudge (drift fix)
+*/
+
+#include <Wire.h>
+#include <Preferences.h>
+#include <Adafruit_PWMServoDriver.h>
+#include <BLEDevice.h>
+#include <BLEServer.h>
+#include <BLEUtils.h>
+#include <BLE2902.h>
+
+// ======================= MY SETTINGS =======================
+#define BLE_NAME   "RobotArm"   // the website looks for names starting with "RobotArm"
+#define NUM_ARMS   8
+#define MIN_ANGLE -90
+#define MAX_ANGLE  90
+#define HOLD_MS  1500           // loop: time at each saved position
+#define NUDGE_MS  80
+
+const int BASE_CH[NUM_ARMS] = {0, 2, 4, 6, 8, 10, 12, 14};
+const int TOP_CH [NUM_ARMS] = {1, 3, 5, 7, 9, 11, 13, 15};
+bool INVERT_BASE[NUM_ARMS] = {false, false, false, false, false, false, false, false};
+bool INVERT_TOP [NUM_ARMS] = {false, false, false, false, false, false, false, false};
+// ===========================================================
+
+#define SERVICE_UUID "6e400001-b5a3-f393-e0a9-e50e24dcca9e"
+#define RX_UUID      "6e400002-b5a3-f393-e0a9-e50e24dcca9e"   // website writes here
+#define TX_UUID      "6e400003-b5a3-f393-e0a9-e50e24dcca9e"   // ESP32 notifies here
+
+#define SERVO_FREQ 50
+Adafruit_PWMServoDriver pca = Adafruit_PWMServoDriver(0x40);
+Preferences prefs;
+
+struct Cal { int16_t stopUs; int16_t offUs; float fwd; float back; };
+Cal cal[16];
+bool inv[16];
+float est[16], startEst[16], target[16];
+int   dirv[16];
+unsigned long t0[16], endMs[16];
+bool  active[16], track[16];
+
+int16_t presets[4][2] = {{0, 0}, {-45, 60}, {45, -60}, {-90, 90}};
+bool loopOn = false; int loopIdx = 0, loopArm = -1; unsigned long holdUntil = 0;
+
+BLEServer* bleServer = nullptr;
+BLECharacteristic* txChar = nullptr;
+volatile bool bleConnected = false;
+QueueHandle_t cmdQueue;
+unsigned long lastStateMs = 0;
+
+// ---------------- storage ----------------
+void loadSettings() {
+  for (int m = 0; m < 16; m++) cal[m] = {1500, 100, 120.0f, 120.0f};
+  if (prefs.getBytesLength("cal") == sizeof(cal)) prefs.getBytes("cal", cal, sizeof(cal));
+  if (prefs.getBytesLength("pre") == sizeof(presets)) prefs.getBytes("pre", presets, sizeof(presets));
+}
+void saveCal()     { prefs.putBytes("cal", cal, sizeof(cal)); }
+void savePresets() { prefs.putBytes("pre", presets, sizeof(presets)); }
+
+// ---------------- motors ----------------
+void writePulse(int ch, int us) { pca.setPWM(ch, 0, (int)(us * 4096.0 * SERVO_FREQ / 1000000.0)); }
+void writeStop(int m)           { writePulse(m, cal[m].stopUs); }
+void writeSpin(int m, int d)    { writePulse(m, cal[m].stopUs + (inv[m] ? -d : d) * cal[m].offUs); }
+
+float liveEst(int m) {
+  if (!(active[m] && track[m])) return est[m];
+  float sp = dirv[m] > 0 ? cal[m].fwd : cal[m].back;
+  float e = startEst[m] + dirv[m] * sp * (millis() - t0[m]) / 1000.0f;
+  return dirv[m] > 0 ? min(e, target[m]) : max(e, target[m]);
+}
+
+void moveMotor(int m, float tgt) {
+  tgt = constrain(tgt, MIN_ANGLE, MAX_ANGLE);
+  float cur = liveEst(m);
+  est[m] = cur; active[m] = false; target[m] = tgt;
+  float diff = tgt - cur;
+  if (fabs(diff) < 0.5f) { est[m] = tgt; writeStop(m); return; }
+  dirv[m] = diff > 0 ? 1 : -1;
+  float sp = max(1.0f, dirv[m] > 0 ? cal[m].fwd : cal[m].back);
+  startEst[m] = cur; t0[m] = millis();
+  endMs[m] = t0[m] + (unsigned long)(fabs(diff) / sp * 1000.0f);
+  active[m] = true; track[m] = true;
+  writeSpin(m, dirv[m]);
+}
+
+void rawRun(int m, int d, unsigned long ms) {
+  est[m] = liveEst(m); target[m] = est[m];
+  dirv[m] = d; t0[m] = millis(); endMs[m] = t0[m] + ms;
+  active[m] = true; track[m] = false;
+  writeSpin(m, d);
+}
+
+void haltMotor(int m) { est[m] = liveEst(m); target[m] = est[m]; active[m] = false; writeStop(m); }
+void stopAll()        { loopOn = false; for (int m = 0; m < 16; m++) haltMotor(m); }
+bool anyMoving()      { for (int m = 0; m < 16; m++) if (active[m] && track[m]) return true; return false; }
+
+void moveArms(int arm, float b, float t) {
+  for (int a = 0; a < NUM_ARMS; a++) {
+    if (arm >= 0 && a != arm) continue;
+    moveMotor(BASE_CH[a], b);
+    moveMotor(TOP_CH[a],  t);
+  }
+}
+
+void sendTargets();
+
+void service() {
+  unsigned long now = millis();
+  for (int m = 0; m < 16; m++) {
+    if (active[m] && (long)(now - endMs[m]) >= 0) {
+      writeStop(m);
+      if (track[m]) est[m] = target[m];
+      active[m] = false;
+    }
+  }
+  if (loopOn && !anyMoving()) {
+    if (holdUntil == 0) holdUntil = now + HOLD_MS;
+    else if ((long)(now - holdUntil) >= 0) {
+      loopIdx = (loopIdx + 1) % 4;
+      moveArms(loopArm, presets[loopIdx][0], presets[loopIdx][1]);
+      holdUntil = 0;
+      sendTargets();
+    }
+  }
+}
+
+// ---------------- Bluetooth out ----------------
+void sendLine(String s) {
+  if (!bleConnected || txChar == nullptr) return;
+  s += "\n";
+  int mtu = bleServer->getPeerMTU(bleServer->getConnId());
+  int chunk = (mtu > 23) ? mtu - 3 : 20;
+  for (int i = 0; i < (int)s.length(); i += chunk) {
+    int n = min(chunk, (int)s.length() - i);
+    txChar->setValue((uint8_t*)s.c_str() + i, n);
+    txChar->notify();
+    service();                       // keep motor timing accurate while sending
+  }
+}
+
+String num(float v) { return String((int)lroundf(v)); }
+
+void sendState() {
+  String s = String("E ") + (anyMoving() ? "1" : "0") + " " + (loopOn ? "1" : "0");
+  for (int a = 0; a < NUM_ARMS; a++) s += " " + num(liveEst(BASE_CH[a])) + " " + num(liveEst(TOP_CH[a]));
+  sendLine(s);
+}
+void sendTargets() {
+  String s = "G";
+  for (int a = 0; a < NUM_ARMS; a++) s += " " + num(target[BASE_CH[a]]) + " " + num(target[TOP_CH[a]]);
+  sendLine(s);
+}
+void sendPresets() {
+  String s = "P";
+  for (int i = 0; i < 4; i++) s += " " + String(presets[i][0]) + " " + String(presets[i][1]);
+  sendLine(s);
+}
+void sendCal(int m) {
+  sendLine("C " + String(m) + " " + String(cal[m].stopUs) + " " + String(cal[m].offUs) + " " +
+           num(cal[m].fwd) + " " + num(cal[m].back));
+}
+
+// ---------------- Bluetooth in ----------------
+class ServerCB : public BLEServerCallbacks {
+  void onConnect(BLEServer* s) override { bleConnected = true; }
+  void onDisconnect(BLEServer* s) override { bleConnected = false; s->startAdvertising(); }
+};
+
+class RxCB : public BLECharacteristicCallbacks {
+  String buf;
+  void onWrite(BLECharacteristic* c) override {
+    String v = c->getValue().c_str();      // works on ESP32 core 2.x and 3.x
+    for (unsigned int i = 0; i < v.length(); i++) {
+      char ch = v[i];
+      if (ch == '\n' || ch == '\r') {
+        if (buf.length()) {
+          char line[64];
+          buf.toCharArray(line, sizeof(line));
+          xQueueSend(cmdQueue, line, 0);
+          buf = "";
+        }
+      } else if (buf.length() < 60) buf += ch;
+    }
+  }
+};
+
+int clampArm(int a)   { return constrain(a, -1, NUM_ARMS - 1); }
+int clampMotor(int m) { return constrain(m, 0, 15); }
+
+void handleCommand(const char* line) {
+  char c[4] = {0};
+  int a = 0, b = 0, t = 0, v = 0;
+  if (sscanf(line, "%3s", c) != 1) return;
+  String cmd = c;
+
+  if (cmd == "S" && sscanf(line, "S %d %d %d", &a, &b, &t) == 3) {
+    loopOn = false; moveArms(clampArm(a), b, t); sendTargets(); sendState();
+  } else if (cmd == "X") {
+    stopAll(); sendTargets(); sendState();
+  } else if (cmd == "Z" && sscanf(line, "Z %d", &a) == 1) {
+    a = clampArm(a);
+    for (int k = 0; k < NUM_ARMS; k++) {
+      if (a >= 0 && k != a) continue;
+      int ms[2] = {BASE_CH[k], TOP_CH[k]};
+      for (int m : ms) { haltMotor(m); est[m] = 0; target[m] = 0; }
+    }
+    sendTargets(); sendState();
+  } else if (cmd == "P" && sscanf(line, "P %d %d %d", &a, &b, &t) == 3) {
+    a = constrain(a, 0, 3);
+    presets[a][0] = constrain(b, MIN_ANGLE, MAX_ANGLE);
+    presets[a][1] = constrain(t, MIN_ANGLE, MAX_ANGLE);
+    savePresets(); sendPresets();
+  } else if (cmd == "L" && sscanf(line, "L %d %d", &v, &a) == 2) {
+    if (v == 1) {
+      loopArm = clampArm(a); loopIdx = 0; holdUntil = 0; loopOn = true;
+      moveArms(loopArm, presets[0][0], presets[0][1]);
+    } else loopOn = false;
+    sendTargets(); sendState();
+  } else if (cmd == "Q") {
+    sendState(); sendTargets(); sendPresets();
+  } else if (cmd == "C" && sscanf(line, "C %d", &a) == 1) {
+    sendCal(clampMotor(a));
+  } else if ((cmd == "CS" || cmd == "CO" || cmd == "CF" || cmd == "CB") &&
+             sscanf(line, "%*s %d %d", &a, &v) == 2) {
+    int m = clampMotor(a);
+    if (cmd == "CS") { cal[m].stopUs = constrain(v, 1000, 2000); if (!active[m]) writeStop(m); }
+    if (cmd == "CO") cal[m].offUs = constrain(v, 20, 500);
+    if (cmd == "CF") cal[m].fwd  = max(1, v);
+    if (cmd == "CB") cal[m].back = max(1, v);
+    saveCal(); sendCal(m);
+  } else if (cmd == "CA" && sscanf(line, "CA %d", &a) == 1) {
+    int m = clampMotor(a);
+    for (int k = 0; k < 16; k++) { cal[k].offUs = cal[m].offUs; cal[k].fwd = cal[m].fwd; cal[k].back = cal[m].back; }
+    saveCal(); sendCal(m); sendLine("I Speeds copied to all 16 motors");
+  } else if (cmd == "T" && sscanf(line, "T %d %d", &a, &v) == 2) {
+    loopOn = false; rawRun(clampMotor(a), v < 0 ? -1 : 1, 1000);
+  } else if (cmd == "N" && sscanf(line, "N %d %d", &a, &v) == 2) {
+    rawRun(clampMotor(a), v < 0 ? -1 : 1, NUDGE_MS);
+  }
+}
+
+// ---------------- setup / loop ----------------
+void setup() {
+  Serial.begin(115200);
+  prefs.begin("arm", false);
+  loadSettings();
+  for (int a = 0; a < NUM_ARMS; a++) { inv[BASE_CH[a]] = INVERT_BASE[a]; inv[TOP_CH[a]] = INVERT_TOP[a]; }
+
+  Wire.begin(21, 22);
+  pca.begin();
+  pca.setOscillatorFrequency(27000000);
+  pca.setPWMFreq(SERVO_FREQ);
+  delay(10);
+  for (int m = 0; m < 16; m++) { est[m] = target[m] = 0; active[m] = false; writeStop(m); }
+
+  cmdQueue = xQueueCreate(16, 64);
+
+  BLEDevice::init(BLE_NAME);
+  BLEDevice::setMTU(185);
+  bleServer = BLEDevice::createServer();
+  bleServer->setCallbacks(new ServerCB());
+  BLEService* svc = bleServer->createService(SERVICE_UUID);
+  txChar = svc->createCharacteristic(TX_UUID, BLECharacteristic::PROPERTY_NOTIFY);
+  txChar->addDescriptor(new BLE2902());
+  BLECharacteristic* rxChar = svc->createCharacteristic(
+      RX_UUID, BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_WRITE_NR);
+  rxChar->setCallbacks(new RxCB());
+  svc->start();
+  BLEAdvertising* adv = BLEDevice::getAdvertising();
+  adv->addServiceUUID(SERVICE_UUID);
+  adv->setScanResponse(true);
+  BLEDevice::startAdvertising();
+
+  Serial.println("Bluetooth ready as \"" BLE_NAME "\". Open the website and tap Connect.");
+}
+
+void loop() {
+  char line[64];
+  while (xQueueReceive(cmdQueue, line, 0) == pdTRUE) handleCommand(line);
+  service();
+  if (bleConnected && millis() - lastStateMs > 400) {
+    lastStateMs = millis();
+    sendState();
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "name": "Robotic Arm Controller",
+  "version": "2026.12.11-35bb457",
+  "new_install_prompt_erase": true,
+  "builds": [
+    { "chipFamily": "ESP32", "parts": [ { "path": "firmware.bin", "offset": 0 } ] }
+  ]
+}

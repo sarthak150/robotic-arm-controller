@@ -3,12 +3,12 @@
   Connect from the website by BLUETOOTH, USB CABLE or WI-FI.
   ----------------------------------------------------------
   Website: https://sarthak150.github.io/robotic-arm-controller/
-    Bluetooth : Chrome on Android or a computer  (iPhone: the "Bluefy" app)
+    Bluetooth : Chrome on Android or a computer  (iPhone: the "Bluefy" app), name "ESP32_Antenna"
     USB cable : Chrome / Edge on a computer, ESP32 plugged in by USB.
                 Close the Arduino Serial Monitor first (only one program can use the port).
     Wi-Fi     : the ESP32 serves the same page itself. Open http://robotarm.local
                 or the IP printed in the Serial Monitor, from any browser on the same Wi-Fi.
-                No router? Join Wi-Fi "RobotArm" (password 12345678) and open http://192.168.4.1
+                No router? Join Wi-Fi "ESP32_Control" (password Antenna123) and open http://192.168.4.1
 
   Board  : ESP32 Dev Module, board package "esp32" version 3.3.4 (not 4.x).
            Tools > Partition Scheme > "Huge APP (3MB No OTA)"  <-- required
@@ -41,6 +41,7 @@
     T m d     test spin 1 s (d = 1 or -1)
     N m d     nudge (drift fix)
     TA        test every motor one by one   TW   quick wiggle of all motors
+    MT 180 / MT 360   set motor type          M 180 | M 360           motor type
     WS ssid<TAB>pass   save home Wi-Fi     W apIP homeIP ssid      Wi-Fi addresses
     WI        send Wi-Fi addresses
   Wi-Fi: GET /cmd?c=<line> returns the reply lines.
@@ -63,11 +64,11 @@
 #include "page.h"
 
 // ======================= MY SETTINGS =======================
-#define BLE_NAME   "RobotArm"   // the website looks for names starting with "RobotArm"
+#define BLE_NAME   "ESP32_Antenna"   // Bluetooth name shown on the phone
 const char* HOME_SSID = "YOUR_WIFI_NAME";      // your 2.4 GHz Wi-Fi (or set it from the website)
 const char* HOME_PASS = "YOUR_WIFI_PASSWORD";
-const char* AP_SSID   = "RobotArm";            // ESP32's own hotspot (always on)
-const char* AP_PASS   = "12345678";            // 8+ characters
+const char* AP_SSID   = "ESP32_Control";       // ESP32's own hotspot (always on) -> http://192.168.4.1
+const char* AP_PASS   = "Antenna123";          // 8+ characters
 const char* HOSTNAME  = "robotarm";            // -> http://robotarm.local
 #define NUM_ARMS   8
 #define MIN_ANGLE -90
@@ -77,6 +78,15 @@ const char* HOSTNAME  = "robotarm";            // -> http://robotarm.local
 #define BOOT_TEST     true      // power-on: each motor moves a little, one after another
 #define CONNECT_WIGGLE true     // website connects: all motors wiggle once
 #define TEST_MS      250        // how long each test move spins
+#define TEST_DEG      15        // 180-degree motors: how far each test move turns
+
+// Motor type (can also be changed on the website, and is then remembered):
+//   180 = normal MG996R: goes to an exact angle and holds it
+//   360 = MG996R 360 continuous: angle is estimated from spin time (needs calibration)
+#define DEFAULT_MOTOR_TYPE 180
+#define POS_MIN_US  500         // 180 motors: pulse at -90 deg (your old code used 1000)
+#define POS_MAX_US 2500         // 180 motors: pulse at +90 deg (your old code used 2000)
+#define POS_SPEED   120         // 180 motors: degrees per second when moving
 
 const int BASE_CH[NUM_ARMS] = {0, 2, 4, 6, 8, 10, 12, 14};
 const int TOP_CH [NUM_ARMS] = {1, 3, 5, 7, 9, 11, 13, 15};
@@ -120,24 +130,44 @@ bool pcaFound = false;          // servo board answered on I2C at boot
 int testMode = 0, testStep = 0;
 unsigned long testNext = 0, lastWiggle = 0;
 String wifiSsid, wifiPass;      // home Wi-Fi (from the website, or MY SETTINGS)
+int motorType = DEFAULT_MOTOR_TYPE;   // 180 or 360
 
 // ---------------- storage ----------------
 void loadSettings() {
   for (int m = 0; m < 16; m++) cal[m] = {1500, 100, 120.0f, 120.0f};
   if (prefs.getBytesLength("cal") == sizeof(cal)) prefs.getBytes("cal", cal, sizeof(cal));
   if (prefs.getBytesLength("pre") == sizeof(presets)) prefs.getBytes("pre", presets, sizeof(presets));
+  motorType = prefs.getInt("mt", DEFAULT_MOTOR_TYPE) == 360 ? 360 : 180;
 }
 void saveCal()     { prefs.putBytes("cal", cal, sizeof(cal)); }
 void savePresets() { prefs.putBytes("pre", presets, sizeof(presets)); }
 
 // ---------------- motors ----------------
 void writePulse(int ch, int us) { pca.setPWM(ch, 0, (int)(us * 4096.0 * SERVO_FREQ / 1000000.0)); }
-void writeStop(int m)           { writePulse(m, cal[m].stopUs); }
-void writeSpin(int m, int d)    { writePulse(m, cal[m].stopUs + (inv[m] ? -d : d) * cal[m].offUs); }
+// 180 motors: pulse for an angle
+int anglePulse(int m, float a) {
+  a = constrain(a, MIN_ANGLE, MAX_ANGLE);
+  if (inv[m]) a = -a;
+  return POS_MIN_US + (int)((a - MIN_ANGLE) * (POS_MAX_US - POS_MIN_US) / (float)(MAX_ANGLE - MIN_ANGLE));
+}
+// "stop": 360 = stop pulse; 180 = hold the current angle
+void writeStop(int m) {
+  if (motorType == 360) writePulse(m, cal[m].stopUs);
+  else writePulse(m, anglePulse(m, est[m]));
+}
+// "spin": 360 = turn one way; 180 = step TEST_DEG away from the current angle (tests / nudge)
+void writeSpin(int m, int d) {
+  if (motorType == 360) writePulse(m, cal[m].stopUs + (inv[m] ? -d : d) * cal[m].offUs);
+  else writePulse(m, anglePulse(m, est[m] + d * TEST_DEG));
+}
+float speedOf(int m, int dir) {
+  if (motorType == 180) return POS_SPEED;
+  return dir > 0 ? cal[m].fwd : cal[m].back;
+}
 
 float liveEst(int m) {
   if (!(active[m] && track[m])) return est[m];
-  float sp = dirv[m] > 0 ? cal[m].fwd : cal[m].back;
+  float sp = speedOf(m, dirv[m]);
   float e = startEst[m] + dirv[m] * sp * (millis() - t0[m]) / 1000.0f;
   return dirv[m] > 0 ? min(e, target[m]) : max(e, target[m]);
 }
@@ -149,11 +179,11 @@ void moveMotor(int m, float tgt) {
   float diff = tgt - cur;
   if (fabs(diff) < 0.5f) { est[m] = tgt; writeStop(m); return; }
   dirv[m] = diff > 0 ? 1 : -1;
-  float sp = max(1.0f, dirv[m] > 0 ? cal[m].fwd : cal[m].back);
+  float sp = max(1.0f, speedOf(m, dirv[m]));
   startEst[m] = cur; t0[m] = millis();
   endMs[m] = t0[m] + (unsigned long)(fabs(diff) / sp * 1000.0f);
   active[m] = true; track[m] = true;
-  writeSpin(m, dirv[m]);
+  if (motorType == 360) writeSpin(m, dirv[m]);   // 180 motors are stepped in service()
 }
 
 void rawRun(int m, int d, unsigned long ms) {
@@ -219,10 +249,16 @@ void service() {
   unsigned long now = millis();
   for (int m = 0; m < 16; m++) {
     if (active[m] && (long)(now - endMs[m]) >= 0) {
-      writeStop(m);
       if (track[m]) est[m] = target[m];
       active[m] = false;
+      writeStop(m);
     }
+  }
+  static unsigned long lastPos = 0;            // 180 motors: glide toward the target
+  if (motorType == 180 && now - lastPos >= 20) {
+    lastPos = now;
+    for (int m = 0; m < 16; m++)
+      if (active[m] && track[m]) writePulse(m, anglePulse(m, liveEst(m)));
   }
   runTest();
   if (loopOn && !anyMoving()) {
@@ -341,12 +377,20 @@ void handleCommand(const char* line) {
       moveArms(loopArm, presets[0][0], presets[0][1]);
     } else loopOn = false;
     sendTargets(); sendState();
+  } else if (cmd == "MT" && sscanf(line, "MT %d", &v) == 1) {
+    stopAll();
+    motorType = (v == 360) ? 360 : 180;
+    prefs.putInt("mt", motorType);
+    for (int m = 0; m < 16; m++) writeStop(m);
+    sendLine("M " + String(motorType));
+    sendLine(motorType == 180 ? "I Motor type: 180 degree (exact angles)" : "I Motor type: 360 continuous (calibrate first)");
   } else if (cmd == "TA") {
     startTest(1);
   } else if (cmd == "TW") {
     startTest(2);
   } else if (cmd == "Q") {
     sendState(); sendTargets(); sendPresets();
+    sendLine("M " + String(motorType));
     if (CONNECT_WIGGLE && !testMode && millis() - lastWiggle > 5000) { lastWiggle = millis(); startTest(2); }
     if (!pcaFound) sendLine("I !Servo board (PCA9685) not found. Check: SDA to GPIO21, SCL to GPIO22, VCC to 3.3V, GND to GND. Then press the ESP32 EN/RST button.");
     else sendLine("I Servo board found. Motors need 5-6 V on the board's V+ screw terminal.");

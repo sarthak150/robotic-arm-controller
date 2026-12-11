@@ -88,7 +88,7 @@ footer{color:var(--mute);font-size:12px;text-align:center;margin-top:16px}
       <div class="row"><label>ESP32 address<small>from Serial Monitor</small></label>
         <input type="text" id="wifiAddr" value="robotarm.local" autocapitalize="off" autocorrect="off" spellcheck="false"></div>
       <button class="main" id="wifiOpen">Open Wi&#8209;Fi controller</button>
-      <div class="hint">Your phone and the ESP32 must be on the same Wi&#8209;Fi. No router? Join the Wi&#8209;Fi <b>RobotArm</b> (password 12345678) and use <b>192.168.4.1</b>. If <b>robotarm.local</b> does not open, type the IP address shown in the Serial Monitor.</div>
+      <div class="hint">Your phone and the ESP32 must be on the same Wi&#8209;Fi. No router? Join the Wi&#8209;Fi <b>ESP32_Control</b> (password Antenna123) and use <b>192.168.4.1</b>. If <b>robotarm.local</b> does not open, type the IP address shown in the Serial Monitor.</div>
     </div>
     <div class="warn" id="warn"></div>
   </div>
@@ -131,7 +131,14 @@ footer{color:var(--mute);font-size:12px;text-align:center;margin-top:16px}
   </div>
 
   <div class="card">
-    <div class="title">Check motors</div>
+    <div class="title">Motors</div>
+    <div class="row"><label>Motor type</label>
+      <select id="mtype">
+        <option value="180">180&deg; normal MG996R (exact angles)</option>
+        <option value="360">360&deg; continuous MG996R</option>
+      </select></div>
+    <div class="hint" id="mtypeHint"></div>
+    <div class="title" style="margin-top:12px">Check motors</div>
     <div class="sub">Each motor turns a little forward and back, so you can see that it works. The motor being tested is named below. If a motor does not move, check its plug and the 5&ndash;6&nbsp;V power.</div>
     <div class="seg"><button id="testAll">Test one by one</button><button id="wiggle">Wiggle all</button></div>
     <div class="status ok" id="testSt"></div>
@@ -146,13 +153,13 @@ footer{color:var(--mute);font-size:12px;text-align:center;margin-top:16px}
     <button class="main" id="play">Play P1 &rarr; P4 loop</button>
   </div>
 
-  <div class="card">
+  <div class="card" id="zeroCard">
     <div class="title">Set zero</div>
     <div class="sub">Tap STOP, stand the chosen arm(s) straight up by hand, then tap below. Do this whenever the arms drift.</div>
     <button id="zero" style="width:100%">Arms are straight up: set 0, 0</button>
   </div>
 
-  <div class="card"><details id="calbox"><summary>Calibrate motors</summary>
+  <div class="card" id="calCard"><details id="calbox"><summary>Calibrate motors</summary>
     <div class="row"><label>Motor</label><select id="cm"></select></div>
     <div class="row"><label>Stop pulse<small>tap until it is still</small></label>
       <button id="sm">&minus; 5</button><span class="val" id="sv">-</span><button id="sp">+ 5</button></div>
@@ -279,13 +286,13 @@ async function bleConnect() {
   }
   if (link) await disconnect();
   try {
-    bleDev = await navigator.bluetooth.requestDevice({ filters: [{ namePrefix: 'RobotArm' }, { services: [SVC] }], optionalServices: [SVC] });
+    bleDev = await navigator.bluetooth.requestDevice({ filters: [{ namePrefix: 'ESP32_Antenna' }, { namePrefix: 'RobotArm' }, { services: [SVC] }], optionalServices: [SVC] });
     bleDev.addEventListener('gattserverdisconnected', bleLost);
     await bleAttach();
   } catch (e) {
     setConn('off', 'Not connected');
     if (e.name !== 'NotFoundError') msg('Bluetooth could not connect: ' + e.message, false);
-    else warn('No <b>RobotArm</b> found? Check that the ESP32 code is uploaded and running, and on Android turn on <b>Location</b> and allow Chrome <b>Nearby devices</b>. Or use <b>USB cable</b> / <b>Wi&#8209;Fi</b>.');
+    else warn('No <b>ESP32_Antenna</b> found? Check that the ESP32 code is uploaded and running, and on Android turn on <b>Location</b> and allow Chrome <b>Nearby devices</b>. Or use <b>USB cable</b> / <b>Wi&#8209;Fi</b>.');
   }
 }
 async function bleLost() {
@@ -395,7 +402,7 @@ $('wifiBtn').onclick = wifiConnect;
 
 function showWifi(rest) {
   const w = rest.split(/\s+/), ap = w[0], home = w[1], ssid = w.slice(2).join(' ');
-  let h = 'ESP32 Wi&#8209;Fi addresses: hotspot <b>RobotArm</b> &rarr; <b>' + ap + '</b>';
+  let h = 'ESP32 Wi&#8209;Fi addresses: hotspot <b>ESP32_Control</b> &rarr; <b>' + ap + '</b>';
   h += home && home !== '-' ? ' &middot; your Wi&#8209;Fi (' + ssid + ') &rarr; <b>' + home + '</b>' :
        (ssid && ssid !== '-' ? ' &middot; your Wi&#8209;Fi (' + ssid + '): not connected yet' : '');
   $('wifiAddrs').innerHTML = h;
@@ -418,6 +425,8 @@ function handleLine(line) {
   } else if (kind === 'G' && n.length >= 16) {
     const first = !S.gotTgt; S.tgt = pairs(n); S.gotTgt = true;
     if (first) choose(sel);
+  } else if (kind === 'M' && n.length >= 1) {
+    showMotorType(n[0]);
   } else if (kind === 'P' && n.length >= 8) {
     S.presets = pairs(n);
   } else if (kind === 'C' && n.length >= 5) {
@@ -481,6 +490,19 @@ $('go').onclick = send;
 $('allBtn').onclick = () => choose(-1);
 document.querySelectorAll('.mini').forEach((m, i) => m.onclick = () => choose(i));
 $('stopAll').onclick = () => cmd('X');
+function showMotorType(t) {
+  $('mtype').value = String(t);
+  $('mtypeHint').innerHTML = t === 360
+    ? '360&deg;: the ESP32 estimates angles from spin time. Do <b>Calibrate motors</b> (below) and <b>Set zero</b> first.'
+    : '180&deg;: each motor goes to the exact angle you set and holds it. No calibration needed.';
+  $('calCard').style.display = $('zeroCard').style.display = t === 360 ? '' : 'none';
+}
+$('mtype').onchange = () => {
+  const t = $('mtype').value;
+  if (!connected()) { msg('Connect first, then choose the motor type.', false); return; }
+  cmd('MT ' + t);
+};
+showMotorType(180);
 $('testAll').onclick = () => cmd('TA');
 $('wiggle').onclick = () => cmd('TW');
 $('home').onclick = () => { setAngles(0, 0); send(); };

@@ -1,6 +1,6 @@
 # Robotic Arm Controller (ESP32 · Bluetooth / USB / Wi‑Fi)
 
-A website that controls 8 two-motor robotic arms (16 MG996R 360 servos) through an ESP32
+A website that controls 8 two-motor robotic arms (16 MG996R servos, normal 180° or 360° continuous) through an ESP32
 and a PCA9685 16-channel servo board. Connect by **Bluetooth**, **USB cable** or **Wi‑Fi**. All arms can move together,
 or you can pick one arm.
 
@@ -20,9 +20,9 @@ or you can pick one arm.
 
 | Way | Works on | How |
 |---|---|---|
-| **Bluetooth** | Chrome on Android, Windows, Mac, Linux (iPhone: **Bluefy** app) | Open the website, tap **Bluetooth**, pick **RobotArm**. On Android turn on Location and allow Chrome "Nearby devices". |
+| **Bluetooth** | Chrome on Android, Windows, Mac, Linux (iPhone: **Bluefy** app) | Open the website, tap **Bluetooth**, pick **ESP32_Antenna**. On Android turn on Location and allow Chrome "Nearby devices". |
 | **USB cable** | Chrome or Edge on a computer | Plug the ESP32 into the computer, close the Arduino Serial Monitor, open the website, tap **USB cable**, pick the ESP32's port. |
-| **Wi‑Fi** | Any browser, any phone | The ESP32 serves the same page. Put your Wi‑Fi name/password in the sketch, then open **http://robotarm.local** or the IP shown in the Serial Monitor. No router? Join Wi‑Fi **RobotArm** (password `12345678`) and open **http://192.168.4.1**. On the website, **Wi‑Fi** lets you type the address and opens it. |
+| **Wi‑Fi** | Any browser, any phone | The ESP32 serves the same page. Put your Wi‑Fi name/password in the sketch, then open **http://robotarm.local** or the IP shown in the Serial Monitor. No router? Join Wi‑Fi **ESP32_Control** (password `Antenna123`) and open **http://192.168.4.1**. On the website, **Wi‑Fi** lets you type the address and opens it. |
 
 ## Hardware
 
@@ -30,7 +30,7 @@ or you can pick one arm.
 |---|---|
 | ESP32 Dev Module | Runs the Bluetooth (BLE) server |
 | PCA9685 16-channel servo board | SDA → GPIO21, SCL → GPIO22, VCC → 3.3 V, GND → GND |
-| 16 × MG996R 360 servos | Arm 1 = CH0 (base) + CH1 (top), Arm 2 = CH2 + CH3, … Arm 8 = CH14 + CH15 |
+| 16 × MG996R servos (180° or 360°) | Arm 1 = CH0 (base) + CH1 (top), Arm 2 = CH2 + CH3, … Arm 8 = CH14 + CH15 |
 | 5–6 V power supply, 10 A or more | To the PCA9685 V+ terminal. Join its GND to the ESP32 GND. Never power servos from the ESP32. |
 
 ## Setup
@@ -65,6 +65,13 @@ The installer file is built automatically by GitHub Actions from `firmware/arm_c
 3. Tap **STOP**, stand every arm straight up by hand, tap **Set zero**.
 4. Set angles, save positions, play the loop.
 
+## Motor type
+
+Choose it on the website under **Motors → Motor type** (remembered by the ESP32):
+
+- **180° (normal MG996R)**: each motor goes to the exact angle and holds it. No calibration. Default.
+- **360° (continuous MG996R)**: angles are estimated from spin time; calibrate and set zero first.
+
 ## About 360 servos
 
 A 360 (continuous rotation) servo has no angle sensor: it only spins or stops.
@@ -76,7 +83,7 @@ magnetic encoder per joint, or use standard 180° servos.
 ## Customising
 
 At the top of the sketch, under **MY SETTINGS**: Bluetooth name (keep it starting with
-`RobotArm`), angle limits, loop hold time, channel mapping, and `INVERT_` for motors
+`ESP32_Antenna`), Wi‑Fi hotspot name and password, default motor type, 180° pulse range, angle limits, loop hold time, channel mapping, and `INVERT_` for motors
 that turn the wrong way. Website colours are in the `:root` block at the top of `index.html`.
 
 ## Protocol
